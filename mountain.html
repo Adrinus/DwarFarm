@@ -1,0 +1,4125 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Under the Mountain · 0.19</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11141e;color:#dad4c5;font:13px monospace;display:flex;height:100vh;height:100dvh;flex-direction:column}
+header,footer,nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,footer{padding:12px 2%;justify-content:space-between}b{font:bold 17px Georgia;letter-spacing:2px;color:#ffda93}
+button{cursor:pointer;background:#222835;color:inherit;border:1px solid #414557;padding:7px 11px;border-radius:4px;font:inherit}button:hover{border-color:#ffc674}
+canvas{display:block;flex:1 1 0;min-height:0;width:100%;image-rendering:pixelated;touch-action:none;cursor:grab}footer{color:#a4adc3;font-size:12px}#stats{color:#ffcc81}
+#ledger{display:flex;gap:7px 20px;flex-wrap:wrap;padding:7px 2%;background:#1d2330;border-block:1px solid #353d4d;font-size:12px;color:#b8c4d6}
+#ledger strong{color:#ffe3a2}#ledger .low{color:#ff9579}#ledger .ok{color:#9edab1}
+#news{color:#dcc39b}#ledger span{white-space:nowrap}
+#album{width:92vw;background:#161925;color:#ffe1a3;border:1px solid #926d47}#album::backdrop{background:#080915cc}
+#album img{display:block;width:100%;image-rendering:pixelated;cursor:zoom-in}
+#album img.full{width:auto;cursor:zoom-out}#album section{overflow:auto;max-height:72vh}
+#album nav{margin-bottom:12px}#album a{color:#ffc674}#album small{display:block;margin-top:8px}
+body.compact #ledger,body.compact #stats{display:none}
+</style>
+<header><b>UNDER THE MOUNTAIN</b><span id=stats></span><nav><button id=pause>Pause</button><button id=rate title="1x runs the colony at four times the solar clock">1×</button><button id=forest>Forest</button><button id=home>Mine</button><button id=royal>Royal</button><button id=arms>Armory</button><button id=rails>Rails</button><button id=deep>Caverns</button><button id=abyss>Abyss</button><button id=inn>Tavern</button><button id=frontier>Frontier</button><button id=gate>Gate</button><button id=stores>Stores</button><button id=shop>Workshop</button><button id=dorm>Dorms</button><button id=stairs>Stairs</button><button id=peak>Summit</button><button id=east>Depot</button><button id=west>West mine</button><button id=coast>Beach</button><button id=merchants title="Follow the coastal road and merchant caravan. 600 stone = 60 copper = 6 gold = 1 gem.">Trade</button><button id=details aria-expanded=true>Hide info</button><button id=photos>Breach photos</button><button id=reset>New mountain</button></nav></header>
+<div id=ledger><span id=day></span><span id=capacity></span><span id=goods></span><span id=watch></span><span id=defense></span><span id=wealth></span><span id=health></span><span id=network></span><span id=bays></span><span id=craft></span><span id=plan></span><span id=tradeInfo></span><span id=news></span></div>
+<canvas id=view></canvas><footer><span id=status></span><span>Click to inspect &middot; Drag to pan · Scroll to zoom · Space to pause · F to follow the dig</span></footer>
+<div id="diagnostic" style="position:fixed;top:25%;left:8%;max-width:80%;padding:16px;background:#281f22;color:#ffdc95">Starting the mine... If this stays visible, open mountain.html directly in Brave with JavaScript enabled.</div>
+<dialog id=album><nav><button id=older>Older</button><button id=newer>Newer</button><span id=caption></span><a id=download>Save PNG</a><button id=closeAlbum>Close</button></nav>
+<section><img id=shot alt="Fortress during the Abyss breach"></section><small id=photoNote></small></dialog>
+<script>
+const diagnostic=document.getElementById('diagnostic')
+function reportFailure(message){
+ diagnostic.hidden=false
+ diagnostic.textContent='Mine stopped - '+message
+}
+window.addEventListener('error',e=>reportFailure(e.message+' (line '+e.lineno+')'))
+</script>
+<script>
+const $=id=>document.getElementById(id),map=document.createElement('canvas'),t=map.getContext('2d')
+let v=$('view'),g=v.getContext('2d')
+const W=map.width=7200,H=map.height=1280,X=2740,Y=452
+const ore=new Uint8Array(W*H),hollow=new Uint8Array(W*H)
+let seed=Date.now(),workers,fronts,piles,cut,stored,clock,focus,root,zoom,cx,cy,follow=false,paused=false,speed=1
+function random(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+function box(c,x,y,w,h,col){c.fillStyle=col;c.fillRect(Math.round(x),Math.round(y),w,h)}
+const paint=(...a)=>box(t,...a)
+const mountainRadius=1055,summit=3540,sea=556,shore=6250,surface=new Int16Array(W)
+const rock=['#323240','#363442','#393744','#403b48','#433e49','#47414b','#4c444d','#514952','#554c54','#5b5054']
+function blend(a,b,x){
+ x=Math.min(1,Math.max(0,x));return a+(b-a)*x*x*(3-2*x)
+}
+function elevation(x){
+ const d=Math.abs(x-summit)
+ const plain=530+6*Math.sin(x/76)+3*Math.sin(x/29)
+ const hills=477+29*Math.sin(x/85)+12*Math.cos(x/43)+5*Math.sin(x/17)
+ let y=blend(hills,plain,(d-1180)/600)
+ const ridge=53+d*.452+Math.min(1,d/140)*(22*Math.sin(x/41)+9*Math.sin(x/14)+3*Math.cos(x/5))
+ y=blend(ridge,y,(d-820)/(mountainRadius-820))
+ if(cycle>1&&d<560)y+=18*Math.sin(cycle*2+x/52)*(1-d/560)
+ // A level approach and a steep exposed face above the mine portal.
+ if(x<X)y=blend(y,Y,(x-X+310)/200)
+ if(x>=X-54&&x<X+46)y=blend(Y-32,ridge,(x-X+54)/100)
+ if(x>=X-55&&x<X+120)y=Math.min(y,Y-29-Math.max(0,x-X)*.45)
+ if(x>=5840)y=blend(y,sea+(x-shore)*(x<shore?.138:.37)+4*Math.sin((x-shore)/47),(x-5840)/215)
+ if(x>=X-162&&x<X-55)return Y
+ return Math.round(y+random()*1.6-.8)
+}
+function pine(x,y,h,layer){
+ const [shade,mid,light]=[['#375862','#43676b','#507477'],['#1c393b','#27504a','#3e6651'],['#142c31','#1c4038','#386044']][layer]
+ let w=Math.max(2,Math.floor(h/22))
+ paint(x-w/2,y-h,w,h,layer?'#463637':shade)
+ paint(x-w/2,y-h,w/3+1,h,layer?'#896041':mid)
+ for(let j=6;j>=0;j--){
+  let top=y-h+j*h*.105,len=h*(.18+j*.01)
+  for(let i=0;i<len;i++){
+   let r=Math.floor((.07+j*.016)*h*i/len+random()*2)
+   paint(x-r,top+i,2*r+1,1,shade)
+   if(i<len*.83)paint(x-r,top+i,r*1.55+1,1,mid)
+   if(i<len*.7||random()<.35)paint(x-r,top+i,Math.ceil(r*.53),1,light)
+  }
+ }
+}
+let eastX, depot, highRoad, highPoint, westMine, wealthGoal
+const eastY=Y-112
+let veins=[],caves=[],ladders=[],beasts=[],caveIndex=0
+function landscape(){
+ veins=[];caves=[];ladders=[];beasts=[];caveIndex=0
+ for(let y=0;y<=sea+3;y++)paint(0,y,W,1,'hsl('+(208-y*.025)+',40%,'+(42+y*.077)+'%)')
+ for(let i=0;i<85;i++){
+  let x=random()*W,y=65+random()*335
+  for(let j=0;j<8;j++)paint(x+random()*110,y+random()*14,22+random()*56,2+random()*5,'#fff3d52b')
+ }
+ for(let x=0;x<W;x++){
+  surface[x]=elevation(x)
+  for(let j=0;j<3;j++){
+   let y=345+j*62+39*Math.sin(x/99+j*4)+15*Math.cos(x/39+j)+random()*4
+   y=blend(y,sea,(x-5370+j*135)/780)
+   if(y<sea)paint(x,y,1,sea-y+1,['#849fac','#607f8b','#405f64'][j])
+  }
+ }
+ // Find the first natural opening on the eastern slope and terrace its apron.
+ eastX=summit+200
+ while(surface[eastX]<eastY)eastX+=4
+ for(let x=eastX;x<eastX+96;x++)surface[x]=Math.round(blend(eastY,surface[x],(x-eastX-56)/40))
+ // Silhouettes behind the western canopy.
+ for(let x=0;x<1390;x+=4+random()*8)pine(x,surface[x]+9,55+random()*105,0)
+ for(let x=0;x<W;x++){
+  let y=surface[x],sand=x>5980+random()*24,grass=Math.abs(x-summit)>590&&!sand
+  paint(x,y,1,H-y,'#393745')
+  let phase=x/43+Math.sin(x/60)
+  for(let k=y;k<H;k+=4+Math.floor(random()*7)){
+   let n=Math.floor(3*Math.sin(k/12+phase)+random()*4)
+   paint(x,k,1,8,rock[n+3])
+  }
+  if(sand){
+   paint(x,y,1,22+random()*7,'#a37655')
+   paint(x,y,1,13+random()*4,'#c59864')
+   paint(x,y,1,5+random()*4,'#e5c486')
+   paint(x,y,1,2,'#ffe3a4')
+  }else if(grass){
+   let deep=x<1320
+   paint(x,y,1,12+random()*6,'#614635')
+   paint(x,y,1,6+random()*3,deep?'#354431':'#5a683a')
+   paint(x,y,1,3,deep?'#527343':'#93a650')
+   if(random()<.24)paint(x,y-3,1,4,deep?'#779447':'#bac460')
+   if(!deep&&random()<.028)paint(x,y-4,2,2,random()<.5?'#f9ca63':'#f7e5cb')
+  }else{
+   let snow=y<161+18*Math.sin(x/25)+random()*14
+   paint(x,y,1,snow?12+random()*8:6,snow?'#9eb2c2':'#665956')
+   paint(x,y,1,snow?5+random()*6:2,snow?'#eef3e8':'#968880')
+  }
+  if(x>shore){
+   // Keep the sandy seabed visible beneath a shallow turquoise shelf.
+   let depth=Math.max(0,y-sea)
+   paint(x,sea,1,depth,'#154461')
+   paint(x,sea,1,Math.min(depth,88+random()*4),'#1b5972')
+   paint(x,sea,1,Math.min(depth,42+random()*3),'#21788a')
+   paint(x,sea,1,Math.min(depth,15+random()*3),'#389f9d')
+   paint(x,sea,1,2,'#a1e0cf')
+  }
+ }
+ for(let i=0;i<1300;i++){
+  let x=shore+random()*(W-shore),y=sea+Math.floor(random()**2*130)
+  if(y<surface[Math.floor(x)])paint(x,y,2+random()*11,1,y<sea+8?'#a1dbce':'#74c3bd38')
+ }
+ for(let layer=1;layer<=2;layer++){
+  for(let x=4;x<1370;x+=Math.floor(8+random()*14)){
+   let h=(layer===1?62:29)+random()*60
+   pine(x,surface[x],h*blend(1,.45,(x-1080)/290),layer)
+  }
+ }
+ for(let x=1380;x<5900;x++){
+  if((x<X-170||x>summit+990)&&random()<.016)pine(x,surface[x],22+random()*40,1)
+ }
+ // Fold narrow, broken mineral bands along the same bedding as the host rock.
+ for(let i=0;i<135;i++){
+  let start=Math.floor(X-440+random()*2340)
+  let base=Math.max(110,surface[start]+42)
+  let y0=Math.floor(base+random()*(BEDROCK+2-base-60))
+  let length=70+Math.floor(random()*155)
+  // Use the seam midpoint because the strata slope upwards toward the east.
+  let depth=Math.max(0,(y0-length*.14-Y)/(BEDROCK+2-Y))
+  let kind=random()<.002+.84*depth**1.65?2:1
+  let samples=[],tilt=random()*.24-.12,phase=random()*6
+  let colors=kind===1?['#825448','#b17253','#d18a62','#f4bc88']:['#876134','#bb853b','#daa943','#ffdb79']
+  for(let i=0;i<length;i++){
+   let x=start+i,t=i/length
+   let fold=12*((x-start)/43+Math.sin(x/60)-Math.sin(start/60))
+   let y=Math.round(y0-fold+tilt*i+3*Math.sin(i/27+phase))
+   let lens=Math.sin(Math.PI*t)**.6
+   for(let band=-1;band<=1;band++){
+    let weight=lens*(1.4+Math.sin(i/12+phase+band*3)+random()*.8)
+    let width=Math.floor(weight*(band?.68:1.45))
+    let top=y+Math.round(band*(5+2*Math.sin(i/19+phase)))+Math.floor(random()*2)
+    if(width<1||top<surface[x]+26||top+width>=BEDROCK-2)continue
+    for(let k=0;k<width;k++)ore[(top+k)*W+x]=kind
+    paint(x,top,1,width,colors[band?0:1])
+    paint(x,top,1,1,colors[random()<.1?3:2])
+    if(!band&&i%6===0)samples.push({x,y:top})
+   }
+  }
+  if(samples.length)veins.push({samples,kind})
+ }
+ // Place broad central chambers first, then fit smaller pockets in the gaps.
+ for(let i=0;i<22;i++){
+  for(let attempt=0;attempt<100;attempt++){
+   let x=summit+Math.round((random()+random()-1)*mountainRadius)
+   let core=1-Math.abs(x-summit)/mountainRadius
+   let y=Math.round(Y+155+random()*(BEDROCK-Y-222))
+   let depth=(y-Y-155)/(BEDROCK-Y-222)
+   let row=Math.min(3,Math.floor(depth*4))
+   let scale=core**1.45*(.55+.65*depth)
+   let rx=Math.round(20+scale*(i<4?155+random()*95:25+random()*115))
+   let ry=Math.round(9+scale*(9+random()*15)),phase=random()*6
+   if(rx>core*mountainRadius||caves.some(c=>Math.abs(c.x-x)<rx+c.rx+22&&
+      Math.abs(c.y-y)<ry+c.ry+46))continue
+   let cave={x,y,rx,ry,crystals:[],gem:true,monster:random()<.36,roof:[],bed:[]}
+   caves.push(cave)
+   let rough=0
+   for(let dx=-rx;dx<=rx;dx++){
+    let u=x+dx
+    rough=rough*.78+random()*3-1.5
+    let bend=Math.round(8*Math.sin(dx/31+phase)+4*Math.sin(dx/11)+rough)
+    let taper=Math.min(1,Math.sqrt((rx-Math.abs(dx)+1)/16))
+    let size=ry*(.59+.31*Math.sin(dx/16+phase)+.15*Math.cos(dx/7))
+    let top=y+bend-Math.round(taper*(5+size+random()*3))
+    let bottom=y+bend+Math.round(taper*(5+size*.7+random()*2))
+    if(cave.bed.length)bottom=Math.max(cave.bed.at(-1)-2,Math.min(cave.bed.at(-1)+2,bottom))
+    cave.roof.push(top);cave.bed.push(bottom)
+    paint(u,top,1,bottom-top,'#171726')
+    for(let k=top;k<bottom;k++){hollow[k*W+u]=1;ore[k*W+u]=0}
+    if(dx%9===0)paint(u,top,1,2+random()*5,'#494055')
+   }
+   // Measure usable floor after carving. Low ceilings contribute less habitat.
+   let radius=Math.floor(row/2),sites=[],capacity=0
+   for(let j=8;j<=2*rx-8;j++){
+    let height=cave.bed[j]-cave.roof[j]
+    if(height<11)continue
+    sites.push(j)
+    capacity+=Math.min(1,height/30)
+   }
+   let count=Math.min([2,5,9,14][row],Math.max(1,Math.round(capacity/[100,58,36,25][row]*(.85+.3*random()))))
+   for(let i=0;i<count&&sites.length;i++){
+    let center=sites[Math.floor(random()*sites.length)]
+    sites=sites.filter(j=>Math.abs(j-center)>=20)
+    for(let j=center-radius;j<=center+radius;j++){
+     let u=x-rx+j,bottom=cave.bed[j]
+     let depth=1+Math.floor(random()*(row+1))+(row>=2?row-1:0)
+     cave.crystals.push({x:u,y:bottom,depth})
+     for(let k=0;k<depth;k++)ore[(bottom+k)*W+u]=3
+     paint(u,bottom,1,depth,u%2?'#66b6da':'#b0eff2')
+    }
+   }
+   cave.gem=cave.crystals.length>0
+   break
+  }
+ }
+ caves.sort((a,b)=>a.y-b.y)
+ paint(X-54,Y-24,54,24,'#1e1c29')
+ for(let x=X-54;x<X;x+=18){paint(x,Y-24,3,24,'#815239');paint(x,Y-24,1,24,'#bb8954')}
+ paint(X-57,Y-25,62,3,'#966640')
+}
+function surf(){
+ let time=animationTick()/50
+ for(let x=shore-6;x<W;x+=3){
+  let ripple=Math.sin(x*.12+time*2)+Math.sin(x*.055+time*1.3)
+  box(g,x,sea-1+ripple,3,4,'#5db8b4')
+  box(g,x,sea-2+ripple,3,1,ripple<-.8?'#f3ffe9':'#a8e7d9')
+ }
+ for(let i=0;i<55;i++){
+  let x=shore+((i*137+W-(time*9)%900)%900)
+  box(g,x,sea+4+i*19%27,4+i%9,1,'#acf0db75')
+ }
+}
+// Terrain pixels carry weight. One-way planks preserve routes where cuts overlap.
+const floor=new Uint8Array(W*H)
+function buildFloor(n,stairs){
+ for(let x=n.x-2;x<n.x+2;x++)floor[n.y*W+x]=stairs?2:1
+}
+function drawFloors(){
+ for(let y=Math.max(0,Math.floor(cy-v.height/zoom/2));y<Math.min(H,cy+v.height/zoom/2+1);y++){
+  for(let x=Math.max(X-802,X-2+4*Math.floor((cx-v.width/zoom/2-X)/4));x<Math.min(X+2400,cx+v.width/zoom/2+2);x+=4){
+   let k=y*W+x,kind=floor[k]
+   if(!kind)continue
+   if(kind===2){
+    box(g,x,y,4,2,'#564037')
+    box(g,x,y,4,1,'#cf995c')
+    box(g,x,y,1,1,'#ffe0a0')
+   }else if(hollow[k]){
+    box(g,x,y,4,1,'#986742')
+   }else box(g,x,y,4,1,'#77605a')
+  }
+ }
+}
+function node(parent,x,y){return {parent,x,y,depth:parent?parent.depth+1:0}}
+// Reserve the whole cut when a heading is designated, including unmined steps.
+let stairLandings=[],stairwells,stairView
+function crossesHall(cut,room){
+ let {left,right,y}=footprint(room)
+ if(cut.x+2<=left||cut.x-2>=right||cut.top>y+1)return false
+ let i=Math.max(0,Math.min(room.roof.length-1,Math.floor((cut.x-left)/4)))
+ let height=Math.max(...room.roof.slice(Math.max(0,i-1),i+2))
+ return cut.bottom>=y-height-1
+}
+// Index each four-pixel column, including work which has not been excavated yet.
+let passages=new Map()
+function clashes(cut,origin,end){
+ for(let x=cut.x-4;x<=cut.x+4;x+=4){
+  for(let other of passages.get(x)||[]){
+   if(other.top>=cut.bottom+2||cut.top>=other.bottom+2)continue
+   if(cut.ladder||other.ladder){
+    if(other.grade||cut.grade)return true
+    if(x!==cut.x)continue
+    if(cut.ladder&&other.ladder)return true
+    if(other.bottom===origin.y||other.bottom===end.y)continue
+    return true
+   }
+   if(x!==cut.x)continue
+   if(cut.grade===other.grade||cut.grade*other.grade>0)return true
+   // Only the throat of a real junction may share headroom. Independent
+   // crossings and runs which converge without a landing remain solid.
+   let join=[origin,end,other.origin,other.end].some(p=>{
+    let a=origin.y+(p.x-origin.x)*cut.grade
+    let b=other.origin.y+(p.x-other.origin.x)*other.grade
+    return p.y===a&&p.y===b&&Math.abs(p.x-x)<=32&&
+     (p.x-origin.x)*(p.x-end.x)<=0&&(p.x-other.origin.x)*(p.x-other.end.x)<=0
+   })
+   if(!join)return true
+  }
+ }
+ return false
+}
+function entersCave(x,top,bottom){
+ for(let c of caves){
+  let center=x-c.x+c.rx
+  for(let j=Math.max(0,center-2);j<=Math.min(c.bed.length-1,center+1);j++){
+   if(bottom>c.roof[j]&&top<c.bed[j])return true
+  }
+ }
+ return false
+}
+function reserveCut(start,dx,dy,len,h,preview=false){
+ let cuts=[],end={x:start.x+len*dx,y:start.y+len*dy}
+ if(len<1||end.y>BEDROCK)return false
+ if(!dx&&(start.slope||start.stairwell||start.connector||start.ladder))return false
+ for(let i=1;i<=len;i++){
+  let bottom=start.y+i*dy,x=start.x+i*dx
+  let cut={x,top:bottom-h-(dy?2:0),bottom,grade:dx?dy/dx:0,ladder:dx===0,origin:start,end}
+  if(clashes(cut,start,end)||rooms.some(r=>crossesHall(cut,r)))return false
+  if(dx&&start.depth!==undefined&&entersCave(x,cut.top,bottom))return false
+  cuts.push(cut)
+ }
+ if(!preview)for(let c of cuts){
+  if(!passages.has(c.x))passages.set(c.x,[])
+  passages.get(c.x).push(c)
+ }
+ return true
+}
+function branch(start,dx,dy,len,h=14,main=false,room=null){
+ if(!reserveCut(start,dx,dy,room?room.lead:len,h))return false
+ fronts.push({tip:start,dx,dy,len,h,main,i:0,owner:null,room})
+ return true
+}
+function roomFits(r){
+ let {left,y}=footprint(r)
+ for(let i=0;i<r.roof.length;i++){
+  let x=left+i*4+2,top=y-r.roof[i]
+  for(let cut of passages.get(x)||[])if(cut.bottom>top-2&&cut.top<y+2)return false
+  if(entersCave(x,top,y)||rooms.some(other=>crossesHall({x,top,bottom:y},other)))return false
+ }
+ return reserveCut(r.entry,4,0,r.lead,14,true)
+}
+let rubble=[]
+let cycle=1,transition=null,abyss=null
+function init(){
+ resetCommerce()
+ transition=null;abyss=null
+ highRoad=highPoint=westMine=depot=null;wealthGoal=6000
+ passages.clear()
+ rubble=[]
+ floor.fill(0);ore.fill(0);hollow.fill(0);landscape();lastLedger=-1;clock=cut=stored=0;fronts=[];piles=[]
+ tracks=[];segments=[];candidates=[];crew=null;railCopper=rides=0
+ focus=root=node(null,X,Y)
+ paint(X-2,Y-24,4,24,'#1e1c29')
+ for(let y=Y-24;y<Y;y++)hollow.fill(1,y*W+X-2,y*W+X+2)
+ buildFloor(root,false)
+ dormIndex=0
+ wagon={at:root,Farm:96,Brewery:96}
+ // The approach shares the mine's route tree and the same collision checks.
+ let road=root
+ royalIndex=0;goldUsed=0;gilder=null;fallen=0;ruined=0;salvage=[];graves=[];raid=null;smith=null;sets=claimed=metalUsed=raids=nextRaid=0;report='Peace';line=[]
+ works=[];wealth=0;builtStone=0;issued=0;fort=[]
+ for(let x=X-4;x>=X-144;x-=4){
+  road=node(road,x,Y)
+  if(x===X-80)wagon.at=road
+  if(x<=X-124)line.unshift(road)
+  if([64,80,96,112,128].includes(X-x)){
+   let tower=x===X-64||x===X-128
+   let wall={at:road,tower,levels:tower?9:3,done:0}
+   fort.push(wall)
+  }
+  for(let y=Y-20;y<Y;y++)hollow.fill(1,y*W+x-2,y*W+x+2)
+  buildFloor(road,false)
+ }
+ towers=[];gateBuilt=false;watchIndex=0;quarry=null
+ for(let x=X-145;x>=X-1240;x--){
+  road=node(road,x,surface[x]);road.outside=true
+  if((X-x-440)%200===0&&X-x>=440){
+   towers.push({style:['barbican','bolt tower','hill fort','bolt tower','hill fort'][towers.length],watch:true,at:road,hp:0,ever:false,need:towers.length*6500,cd:0,hit:0})
+  }
+ }
+ for(let level=0;level<9;level++)for(let wall of fort){
+  if(level<wall.levels)works.push({wall,level,at:wall.at,cost:960,loadSize:96,delivered:0,item:'gate masonry'})
+ }
+ stacks=[];storeIndex=0;workshop=null;orders=[];spent=reserved=0;selected=null;rooms=[];sites=[];day=1;food=ale=0;news='Eight days of supplies in the wagon';births=0
+ workers=Array.from({length:12},(_,i)=>dwarf(i))
+ // A central landing and two stair headings. Rooms are allocated as landings open.
+ branch(root,4,0,10);fronts.at(-1).landing=true
+ branch(root,4,-2,16);fronts.at(-1).project='foothold'
+ stairLandings=[]
+ stairView=0
+ stairwells=[
+  planStairwell('West',X,Y,2,14),
+  planStairwell('Summit',summit,eastY,-2,15),
+  planStairwell('East',eastX-144,eastY,2,14)
+ ]
+ // Reserve the through-route before the first rooms and exploratory cuts claim it.
+ let anchor={x:X+64,y:Y-32}
+ coastRoad.plan=new Map()
+ for(let [project,dy,len] of [['approach',0,40],['ascent',-2,40],['ridge',0,(summit-X-384)/4],['portal',0,(eastX-summit)/4]]){
+  if(!reserveCut(anchor,4,dy,len,12))break
+  coastRoad.plan.set(project,{...anchor,dy,len})
+  anchor={x:anchor.x+4*len,y:anchor.y+dy*len}
+ }
+ createInferno(summit)
+ stairwells[0].bottom=root
+ center()
+}
+// Reserve the entire stairwell before room planning. Its lower flights
+// become work orders gradually, with a shorter last flight at the map edge.
+const BEDROCK=1078
+let inferno
+function planStairwell(name,x,y,dy,len){
+ let well={name,x,y,dy,len,flights:[],landings:[],lower:[],bottom:null}
+ function reserveFlight(dx,dy,steps){
+  if(!reserveCut({x,y},dx,dy,steps,14))throw Error('Conflicting stairwell '+name)
+  well.flights.push({dx,dy,len:steps})
+  x+=dx*steps;y+=dy*steps
+ }
+ if(dy<0){
+  for(let i=0;i<6;i++)reserveFlight(i%2?4:-4,dy,len)
+  x=well.x;y=well.y
+ }
+ well.firstDown=well.flights.length
+ for(let i=0;y<BEDROCK;i++){
+  let dx=i%2?4:-4
+  if(name==='West'&&i===0)dx=4
+  reserveFlight(dx,2,Math.min(len,(BEDROCK-y)/2))
+ }
+ well.endX=x
+ return well
+}
+function startFlight(at,well,index){
+ at.junction=true
+ fronts.push({...well.flights[index],tip:at,h:14,i:0,owner:null,spine:well,index})
+}
+function requestFloor(reason,mining=false){
+ if(abyss||fronts.some(f=>f.spine))return
+ let [west,core,east]=stairwells
+ let choices=[core,west,east].filter(w=>w.bottom)
+ choices.sort((a,b)=>mining?a.bottom.y-b.bottom.y:a.landings.length-b.landings.length)
+ for(let well of choices){
+  if(!well.bottom)continue
+  let up=well.firstDown&&!mining&&well.upperCount<well.firstDown
+  if(!up&&well.bottom.y===BEDROCK)continue
+  let index=up?well.upperCount:well.firstDown+well.lower.length
+  startFlight(up?well.upperTip:well.bottom,well,index)
+  fronts.at(-1).reason=reason
+  news=well.name+' stairs for '+reason
+  return
+ }
+}
+function resourceFloor(){
+ if(!workshop||piles.length>=24||fronts.some(f=>f.treasure||f.prospect||f.kind||f.ladder))return
+ let supplies=kind=>stock(kind)+piles.reduce((sum,p)=>sum+(p.kind===kind?p.amount:0),0)
+ let shortfall=wealthGoal-wealth
+ let reason
+ if(shortfall>0&&supplies('gem')<GEM_COST&&rooms.some(r=>r.ready&&r.slots.some(s=>s.royal&&!s.opulent)))reason='gems'
+ else if(shortfall>0&&supplies('gold')<GOLD_COST)reason='gold'
+ else if(kitCount()<workers.length&&supplies('copper')<COPPER_PER_SET)reason='copper'
+ else if(works.length&&supplies('stone')-reserved<700&&!fronts.some(f=>f.quarry||f.main))reason='stone'
+ if(!reason||workers.some(w=>w.load?.kind===reason.replace('gems','gem')))return
+ if(reason==='gems'&&supplies('gold')>=GOLD_COST&&rooms.some(r=>
+  r.ready&&r.slots.length&&royalPieces(r).some(t=>!t.royal)))return
+ if(reason==='copper'&&workKnownOre(1))return
+ if(fronts.some(f=>f.spine||f.main||f.quarry||f.project||f.survey))return
+ if(!surveyLevel(reason))requestFloor(reason,true)
+}
+function finishFlight(n,well,index){
+ n.junction=true
+ stairLandings.push(n);well.landings.push(n)
+ let ascending=index<well.firstDown
+ if(ascending){
+  well.upperCount++;well.upperTip=n
+ }else{
+  well.bottom=n;well.lower.push(n)
+  if(n.y===BEDROCK){openAbyss(n);return}
+ }
+ if(well.name==='West'){
+  if(index===4)commission(n,-4,0,42,'west landing')
+  if(index===5){
+   commission(n,-4,0,126,'western gallery')
+   commission(n,4,0,56,'mine access')
+   return
+  }
+ }
+ if(well.flights[index].len<12)return
+ landing(n)
+ let site=sites.at(-1)
+ site.well=well.name
+ site.upper=ascending
+ planRooms()
+}
+function center(){zoom=Math.max(1,Math.round(v.width/400));cx=X+65;cy=Y-26;follow=false}
+function route(a,b){
+ let path=treeRoute(a,b)
+ if(!a.hall||!b.hall||a.hall===b.hall)return path
+ let link=a.hall.links.get(b.hall)
+ if(!link)return path
+ let approach=treeRoute(a,link.from),exit=treeRoute(link.to,b)
+ // Paths are stacks. A shaft takes one climbing step per pixel.
+ if(approach.length+exit.length+(link.steps.length||Math.abs(link.to.y-link.from.y)/4)>=path.length)return path
+ return exit.concat(link.to,link.steps,approach)
+}
+function treeRoute(a,b){
+ let up=[],down=[]
+ while(a!==b){
+  if(a.depth>=b.depth){a=a.parent;up.push(a)}
+  else{down.push(b);b=b.parent}
+ }
+ return down.concat(up.reverse())
+}
+// Keep the original colony calendar and all its deadlines in simulation ticks.
+const DAY=12000,BUFFER=2,WORK_RATE=4,SOLAR_DAY=DAY*WORK_RATE
+function sunPhase(){return (clock%SOLAR_DAY)/SOLAR_DAY}
+function animationTick(){return Math.floor(clock/(WORK_RATE*1.25))}
+const STACK=1800
+const materials=['stone','copper','gold','gem']
+const shades={gem:['#3d738e','#76cadd','#c2f6fd'],stone:['#696676','#aba5ab','#e2d8c8'],copper:['#864731','#d77742','#ffb477'],gold:['#ad731c','#edb82f','#fff38a']}
+let stacks,storeIndex
+const specs={
+ Tavern:{len:18,units:6},Forge:{len:11,units:1},Armory:{len:12,units:1},
+ Storage:{len:24,units:8},
+ Workshop:{len:16,units:1},
+ Pantry:{len:9,units:48},Dining:{len:18,units:6},Dormitory:{len:24,units:8},
+ Farm:{len:14,units:8},Brewery:{len:12,units:8}
+}
+let wagon,dormIndex,rooms,sites,day,food,ale,news,births,selected,press
+function dwarf(i){
+ return {at:root,x:X,y:Y-8,vy:0,grounded:false,dir:1,path:[],stride:0,wait:i*5,
+  hunger:68+random()*32,thirst:68+random()*32,rest:68+random()*32}
+}
+// Extra places belong to real furniture. Occupied places survive a downgrade
+// until their occupants finish, but cannot be booked again.
+function extraPlaces(r,count){
+ return ['Dining','Dormitory','Tavern'].includes(r.type)?Math.min(count,upgradePoints(r)):0
+}
+function places(r){
+ let count=extraPlaces(r,r.slots.length)
+ if(!count)return r.slots
+ let result=r.slots.slice()
+ for(let i=0;i<count;i++){
+  let base=r.slots[i]
+  base.extra??={at:base.at,base,owner:null}
+  result.push(base.extra)
+ }
+ return result
+}
+function roomCapacity(r,planned=false){
+ let units=planned?specs[r.type].units:r.slots.reduce((a,s)=>a+s.units,0)
+ if(!units)return 0
+ if(r.type==='Pantry')return Math.round(units*efficiency(r))
+ if(r.type==='Farm'||r.type==='Brewery')return units+upgradePoints(r)
+ return units+extraPlaces(r,units)
+}
+function capacity(type,planned=false){
+ return rooms.reduce((n,r)=>n+(r.type===type?roomCapacity(r,planned):0),0)
+}
+function demand(){
+ const target=workers.length+BUFFER
+ if(!rooms.some(r=>r.type==='Storage'&&!r.deep&&!r.ready)&&stacks.filter(s=>!s.kind).length<=1)return 'Storage'
+ for(let type of ['Workshop','Pantry','Dormitory','Dining','Farm','Brewery'])
+  if(!capacity(type,true))return type
+ let needs=['Farm','Brewery','Dormitory'].filter(t=>capacity(t,true)<target)
+ if(needs.length)return needs.sort((a,b)=>capacity(a,true)-capacity(b,true))[0]
+ for(let t of ['Forge','Armory','Tavern'])if(!capacity(t,true))return t
+ if(capacity('Workshop',true)<Math.ceil(workers.length/18))return 'Workshop'
+ if(capacity('Armory',true)*6<target)return 'Armory'
+ if(capacity('Pantry',true)<target*2)return 'Pantry'
+ if(capacity('Dining',true)*3<target)return 'Dining'
+ if(capacity('Tavern',true)*5<target)return 'Tavern'
+}
+// Route length includes stair travel. Shared parent paths lead directly to the
+// common landing, so a dwarf never has to return to the entrance between jobs.
+function distance(a,b){
+ return route(a,b).reduce((d,n)=>d+4+(n.parent&&n.y!==n.parent.y?2:0),0)
+}
+function landing(at){sites.push({at,originX:at.x,busy:false,first:true})}
+function furnitureDemand(){
+ const n=workers.length+BUFFER
+ const targets={Dormitory:n,Farm:n,Brewery:n,Pantry:n*2,Dining:Math.ceil(n/3),Tavern:Math.ceil(n/5),Forge:1,Armory:Math.ceil(n/6)}
+ for(let [type,target] of Object.entries(targets)){
+  let fixtures=rooms.filter(r=>r.type===type&&r.ready).flatMap(r=>r.orders)
+  let assigned=capacity(type)+fixtures.reduce((sum,o)=>sum+(['installed','unrequested'].includes(o.stage)?0:o.slot.units),0)
+  for(let o of fixtures){
+   if(assigned>=target)break
+   if(o.stage==='unrequested'){o.stage='requested';orders.push(o);assigned+=o.slot.units}
+  }
+ }
+}
+function footprint(room){
+ let left=room.entry.x+4*room.lead+2
+ return {left,right:left+4*specs[room.type].len,y:room.entry.y}
+}
+function designHall(r){
+ let styles={Dining:'Great hall',Tavern:'Great hall',Forge:'Crown vault',Armory:'Arcade',
+  Farm:'Barrel vault',Dormitory:'Arcade',Brewery:'Crown vault',Workshop:'Barrel vault'}
+ r.style=styles[r.type]||'Stone lintels'
+ let {left,right,y}=footprint(r)
+ let limit=r.deep?21:38
+ for(let x=left;x<right;x++)limit=Math.min(limit,y-surface[x]-5)
+ for(let other of rooms){
+  let upper=footprint(other)
+  if(upper.y<y&&upper.left<right&&upper.right>left)limit=Math.min(limit,y-upper.y-3)
+ }
+ let count=specs[r.type].len
+ r.links=new Map();r.approach=[]
+ r.baysWide=r.type==='Dormitory'?4:r.style==='Arcade'?Math.max(2,Math.round(count/5)):r.style==='Great hall'?3:1
+ r.roof=Array.from({length:count},(_,i)=>{
+  let t=(i+.5)/count,peak=1-Math.abs(2*t-1)
+  let arch=Math.sin(Math.PI*((t*r.baysWide)%1))
+  let height=20
+  if(r.style==='Great hall')height=23+9*peak+7*arch
+  if(r.style==='Arcade')height=19+7*arch
+  if(r.style==='Crown vault')height=20+4*Math.floor(peak*4)
+  if(r.style==='Barrel vault')height=19+11*Math.sqrt(peak*(2-peak))
+  // Compress the profile on shallow floors so the apex keeps its silhouette.
+  let full={'Great hall':39,'Crown vault':36,'Barrel vault':30,Arcade:26}[r.style]||20
+  let scale=Math.min(1,(limit-19)/(full-19))
+  return Math.max(19,Math.round(19+(height-19)*scale))
+ })
+}
+function planShaft(room){
+ if(room.deep)return
+ let options=[]
+ for(let other of rooms){
+  if(other===room||!other.ready||other.deep)continue
+  let [upper,lower]=room.center.y<other.center.y?[room,other]:[other,room]
+  let gap=lower.center.y-upper.center.y
+  if(gap<24||gap>36)continue
+  for(let top of upper.approach.slice(1,-1)){
+   for(let bottom of lower.approach.slice(1,-1)){
+    let offset=bottom.x-top.x
+    if(top.junction||bottom.junction||offset&&Math.abs(offset)!==gap*2)continue
+    let gain=treeRoute(top,bottom).length-(offset?gap/2:gap/4)
+    if(gain>10)options.push({top,bottom,gap,dx:Math.sign(offset)*4,gain,steps:[]})
+   }
+  }
+ }
+ options.sort((a,b)=>b.gain-a.gain)
+ for(let link of options){
+  if(!branch(link.top,link.dx,2,link.gap/2,10))continue
+  link.top.junction=link.bottom.junction=true
+  fronts.at(-1).shaft=link
+  return
+ }
+}
+function openShaft({top,bottom,steps,dx}){
+ if(!dx)top.ladder=bottom.ladder=true
+ // Each direction stores its intermediate treads in reverse walking order.
+ top.hall.links.set(bottom.hall,{from:top,to:bottom,steps:steps.slice().reverse()})
+ bottom.hall.links.set(top.hall,{from:bottom,to:top,steps})
+}
+function planRooms(){
+ furnitureDemand()
+ let type=demand()
+ while(type){
+  let best=null,bestLead,score=Infinity,span=specs[type].len
+  for(let site of sites){
+   if(site.busy||site.at.x-site.originX>=230)continue
+   let start=site.at,lead=site.first?10:6
+   // Align vestibules on nearby floors before assigning the chamber itself.
+   for(let r of rooms){
+    let gap=Math.abs(start.y-r.entry.y),offset=(r.entry.x-start.x)/4
+    if(gap>=24&&gap<=36&&offset>=0&&offset<=10)lead=Math.max(lead,offset+5)
+   }
+   // Leave a full stair landing beside offset rooms on the neighboring storey.
+   for(let r of rooms){
+    let gap=Math.abs(start.y-r.entry.y)
+    if(gap<24||gap>36)continue
+    let difference=Math.abs(start.x-r.entry.x)-gap*2
+    if(Math.abs(difference)<=32)lead=Math.max(lead,12)
+   }
+   let candidate={entry:start,type,lead}
+   while(candidate.lead<=32){
+    designHall(candidate)
+    if(roomFits(candidate))break
+    candidate.lead++
+   }
+   if(candidate.lead>32)continue
+   lead=candidate.lead
+   let end=start.x+4*(lead+span)
+   if(end>X+1550)continue
+   let fits=true
+   for(let x=start.x+2;x<=end+1;x++)if(surface[x]>start.y-24){fits=false;break}
+   if(!fits)continue
+   let left=start.x+4*lead+2
+   if(rooms.some(r=>{
+    let box=footprint(r)
+    if(box.right<=start.x+2||box.left>=end+2)return false
+    if(box.y<=start.y)return start.y-box.y<22
+    // Leave a stone web above every existing arch, including the entrance passage.
+    return r.roof.some((height,i)=>{
+     let x=box.left+i*4
+     return x+4>start.x+2&&x<end+2&&box.y-height<start.y+3
+    })
+   }))continue
+   const related=rooms.filter(r=>r.type===type||(type==='Armory'&&r.type==='Forge')||
+    (type==='Dining'&&r.type==='Pantry')||
+    (type==='Farm'&&r.type==='Pantry')||
+    (type==='Brewery'&&r.type==='Farm'))
+   let cost=distance(root,start)+lead*4+random()*5
+   // Stack complementary rooms around a common vertical passage.
+   for(let r of related){
+    let box=footprint(r),gap=Math.abs(start.y-box.y)
+    if(gap>=24&&gap<=36&&Math.min(end,box.right)-Math.max(left,box.left)>=16){
+     cost-=125
+     break
+    }
+   }
+   if(['Workshop','Armory'].includes(type)&&rooms.some(r=>r.type===type)){
+    let spread=Math.min(...rooms.filter(r=>r.type===type).map(r=>distance(start,r.entry)))
+    cost-=Math.min(spread,550)*2.5
+    if(!rooms.some(r=>r.type===type&&r.site.well===site.well))cost-=600
+   }
+   if(related.length)cost+=.65*Math.min(...related.map(r=>distance(start,r.entry)))
+   const depth={Storage:85,Workshop:35,Forge:55,Armory:15,Dormitory:-25,Dining:0,Pantry:5,Tavern:-10,Farm:82,Brewery:80}[type]
+   cost+=2.4*Math.abs(start.y-Y-depth)
+   if(type==='Tavern'&&related.length===0)cost+=rooms.filter(r=>r.type==='Dining').reduce((d,r)=>d+.4*distance(start,r.entry),0)
+   if(site.well==='East'&&['Storage','Dormitory','Dining','Tavern'].includes(type)&&
+      !rooms.some(r=>r.site.well==='East'&&r.type===type))cost-=3900
+   if(site.upper&&['Dormitory','Tavern','Dining','Storage'].includes(type)&&!rooms.some(r=>r.site.upper&&r.type===type))cost-=3000
+   if(site.miners&&['Dormitory','Dining','Tavern'].includes(type)&&rooms.some(r=>r.type===type)){
+    cost-=rooms.some(r=>r.site.miners&&r.type===type)?300:2500
+   }
+   if(cost<score){best=site;bestLead=lead;score=cost}
+  }
+  if(!best){
+   if(!sites.some(site=>site.busy&&site.at.x-site.originX<230))requestFloor(type)
+   break
+  }
+  let lead=bestLead
+  best.busy=true
+  let r={type,entry:best.at,site:best,lead,ready:false,slots:[],last:0}
+  designHall(r)
+  branch(best.at,4,0,lead+span,14,false,r)
+  rooms.push(r)
+  type=demand()
+ }
+}
+function finishRoom(r,n){
+ r.site.at=n;r.site.busy=false;r.site.first=false
+ r.planted=clock-DAY*.36;r.ready=true;r.center=r.nodes[Math.floor(r.nodes.length/2)]
+ if(r.type==='Armory')r.kits=[]
+ if(r.type==='Storage'){
+  // Bare rock bays are usable before the workshop exists.
+  r.bays=[]
+  for(let i=0;i<specs.Storage.units;i++){
+   const bay={at:r.nodes[i*3+1],kind:null,amount:0,incoming:0,outgoing:0,units:1}
+   bay.store=r;stacks.push(bay);r.bays.push(bay);r.slots.push(bay)
+  }
+ }else if(r.type==='Workshop'){
+  // Quarry the first bench directly into the rock as the room is excavated.
+  workshop??=r
+  for(let i of [2,4,6,8])r.slots.push({at:r.nodes[i],units:1})
+  r.input=r.nodes[0];r.rack=r.nodes.at(-2)
+ }else{
+  const [item,cost,units]=recipes[r.type]
+  r.orders=units.map((amount,i)=>{
+   let at=r.nodes[Math.floor((i+.5)*r.nodes.length/units.length)]
+   let job={room:r,item,cost,i,stage:'requested',slot:{at,units:amount,owner:null,last:0,index:i}}
+   job.stage='unrequested'
+   return job
+  })
+ }
+ // Each bay is dressed separately, after the room becomes functional.
+ r.panels=[]
+ let count=({Dormitory:8,Dining:6,Tavern:6,Storage:8,Brewery:3})[r.type]||Math.ceil(r.nodes.length/4)
+ for(let i=0;i<count;i++){
+  let begin=Math.floor(i*r.nodes.length/count),end=Math.floor((i+1)*r.nodes.length/count)
+  let panel={room:r,item:'carved wall',cost:400,loadSize:80,delivered:0,at:r.nodes[Math.floor((begin+end)/2)],x:r.nodes[begin].x-2,width:4*(end-begin)}
+  r.panels.push(panel);works.push(panel)
+ }
+ planRooms()
+}
+const recipes={
+ Tavern:['stool',10,Array(6).fill(1)],Forge:['anvil',48,[1]],Armory:['arms rack',36,[1]],
+ Pantry:['shelf',24,[48]],Dining:['table',12,Array(6).fill(1)],
+ Dormitory:['bed',16,Array(8).fill(1)],Farm:['planter',18,[8]],
+ Brewery:['kiln',32,[3,3,2]]
+}
+let workshop,orders,spent,reserved
+function stock(kind='stone'){
+ return stacks.reduce((sum,s)=>sum+(s.kind===kind?s.amount:0),0)
+}
+function availableBay(p){
+ let best,score=Infinity
+ for(let s of stacks){
+  if(s.kind&&s.kind!==p.kind||s.amount+s.incoming+p.amount>Math.round(STACK*efficiency(s.store)))continue
+  // Fill existing stacks first, then claim the nearest unused bay.
+  let cost=(s.kind?0:100000)+distance(p.at,s.at)
+  if(cost<score){best=s;score=cost}
+ }
+ return best
+}
+function claimLoad(w){
+ if(!stacks.length)return false
+ let options=[]
+ for(let p of piles){
+  if(p.owner)continue
+  let bay=availableBay(p)
+  if(bay)options.push({p,bay,d:distance(w.at,p.at)+distance(p.at,bay.at)})
+ }
+ for(let {p,bay} of options.sort((a,b)=>a.d-b.d)){
+  if(prepareTrip(w,p.at,true,bay.at))return true
+  let fresh=!bay.kind
+  bay.kind=p.kind;bay.incoming+=p.amount
+  p.bay=bay;p.owner=w;w.pick=p;w.path=route(w.at,p.at)
+  if(fresh)planRooms()
+  return true
+ }
+ return false
+}
+function priority(o){
+ // Give each service a first working fixture before fitting out whole rooms.
+ return o.i*10+['shelf','table','bed','planter','kiln','anvil','arms rack'].indexOf(o.item)
+}
+let works,fort,wealth,builtStone,issued
+function prosperity(){
+ if(!workers.length)return -18
+ return Math.max(-18,Math.min(24,Math.round(wealth/workers.length/20)-18))
+}
+function mood(w){
+ let needs=Math.max(0,35-w.rest)+Math.max(0,35-w.thirst)+Math.max(0,35-w.hunger)
+ return Math.max(0,Math.round(50+prosperity()+(w.treatUntil>clock?12:0)+(w.cheerUntil>clock?(w.cheerBonus||9):0)-needs*.55))
+}
+const HAPPY=58
+function feeling(m){return m<43?'Unhappy':m<HAPPY?'Content':'Happy'}
+// The child node identifies the same four-pixel edge in either direction.
+let segments,tracks,candidates,crew,railCopper,rides
+function edge(a,b){return a.depth>b.depth?a:b}
+function countHaul(w,n){
+ if(!n.history||w.duty||w.recover)return
+ if(w.load||w.build?.stage==='stone'||w.smithing?.phase==='copper')n.today++
+}
+const MIN_RUN=3
+function reviewTraffic(){
+ for(let n of segments){
+  n.history.shift();n.history.push(n.today);n.today=0
+  n.score=n.history.reduce((sum,x)=>sum+x,0)
+  n.busy=n.score>=12&&n.history.every(x=>x>=3)
+ }
+ planRails()
+}
+function railSpace(n){
+ return n?.parent&&n.history&&!n.indoor&&!n.parent.indoor&&!n.ladder&&!n.parent.ladder&&
+  !n.connector&&!n.parent.connector&&Math.abs(n.x-n.parent.x)===4
+}
+function grade(n){return (n.y-n.parent.y)/(n.x-n.parent.x)}
+function neighbors(n){return [n.parent,...(n.exits||[])].filter(Boolean)}
+function planLevelLinks(){
+ // Trace from the low end of a built incline to the high end of another.
+ // Travel direction follows elevation even when the tunnel was dug in reverse.
+ let links=[],directions=new Map()
+ for(let n of tracks)n.cartDir=0
+ for(let rail of tracks){
+  if(!railSpace(rail)||!grade(rail))continue
+  let start=rail.y>rail.parent.y?rail:rail.parent
+  for(let dir of [-1,1]){
+   let at=start,line=[]
+   while(true){
+    let next=neighbors(at).filter(p=>p.x===at.x+4*dir&&p.y===at.y)
+    if(next.length!==1)break
+    let section=edge(at,next[0])
+    if(!railSpace(section))break
+    line.push(section);at=next[0]
+    if(line.length>=MIN_RUN&&neighbors(at).some(p=>p.y>at.y&&edge(at,p).rail&&railSpace(edge(at,p)))){
+     links.push({line,dir})
+     for(let n of line)directions.set(n,!directions.has(n)||directions.get(n)===dir?dir:0)
+     break
+    }
+    if(neighbors(at).length!==2)break
+   }
+  }
+ }
+ for(let {line,dir} of links){
+  if(line.some(n=>directions.get(n)!==dir))continue
+  let missing=line.filter(n=>!n.rail)
+  if(!missing.length){
+   for(let n of line)n.cartDir=dir
+  }else if(!missing.some(n=>n.booked)){
+   missing.link=true;missing.priority=900000-missing.length
+   candidates.push(missing)
+  }
+ }
+}
+function planRails(){
+ candidates=[]
+ // Only busy inclined runs can start a new line. A landing may end a run.
+ const open=n=>railSpace(n)&&n.busy&&grade(n)!==0&&!n.rail&&!n.booked
+ const straight=(a,b)=>grade(a)===grade(b)&&Math.sign(a.x-a.parent.x)===Math.sign(b.x-b.parent.x)
+ for(let head of tracks){
+  if(!grade(head))continue
+  let gap=[],p=head.parent
+  while(railSpace(p)&&!p.booked&&straight(p,head)){
+   if(p.rail){
+    if(gap.length){
+     gap.reverse();gap.link=true;gap.priority=1000000-gap.length
+     candidates.push(gap)
+    }
+    break
+   }
+   gap.push(p);p=p.parent
+  }
+ }
+ for(let n of segments){
+  if(!open(n)||open(n.parent)&&n.parent.exits.length===1&&straight(n.parent,n))continue
+  let run=[],cur=n
+  while(open(cur)&&straight(cur,n)){
+   run.push(cur);cur=cur.exits?.length===1?cur.exits[0]:null
+  }
+  if(run.length>=MIN_RUN){
+   run.priority=run.reduce((sum,e)=>sum+e.score,0)/run.length
+   candidates.push(run)
+  }
+ }
+ planLevelLinks()
+ candidates.sort((a,b)=>b.priority-a.priority)
+}
+function railTask(w){
+ if(crew||raid?.alert||!candidates.length)return false
+ let run=candidates[0],first=run[0],minimum=run.link?1:MIN_RUN
+ if(stock()-reserved<10*minimum)return false
+ const source=(kind,min)=>stacks.filter(b=>b.kind===kind&&b.amount-b.outgoing>=min)
+  .sort((a,b)=>distance(first,a.at)-distance(first,b.at))[0]
+ let rock=source('stone',10*minimum),oreBay=source('copper',minimum)
+ if(!rock||!oreBay)return false
+ let size=Math.min(run.length,8,Math.floor((rock.amount-rock.outgoing)/10),oreBay.amount-oreBay.outgoing)
+ if(!run.link&&size<run.length&&run.length-size<MIN_RUN&&run.length>=2*MIN_RUN)size=run.length-MIN_RUN
+ let batch=run.slice(0,size)
+ for(let n of batch)n.booked=true
+ candidates.shift()
+ rock.outgoing+=size*10;reserved+=size*10;oreBay.outgoing+=size
+ crew=w.build={rail:true,item:run.link?'rail connection':'minecart track',stage:'collect stone',rock,oreBay,batch,index:0}
+ w.path=route(w.at,rock.at)
+ return true
+}
+function layRail(w,o){
+ let count=o.batch.length
+ if(o.stage==='collect stone'||o.stage==='collect copper'){
+  let stone=o.stage==='collect stone',bay=stone?o.rock:o.oreBay,amount=count*(stone?10:1)
+  bay.outgoing-=amount;bay.amount-=amount
+  if(!bay.amount&&!bay.incoming)bay.kind=null
+  if(stone){
+   reserved-=amount;spent+=amount;o.stage='collect copper';w.path=route(w.at,o.oreBay.at)
+  }else{
+   metalUsed+=amount;railCopper+=amount;o.stage='rails';w.path=route(w.at,o.batch[0])
+  }
+ }else if(o.stage==='rails'){
+  o.stage='installing';w.wait=50
+ }else{
+  o.index++
+  if(o.index===count){
+   for(let n of o.batch){n.rail=true;n.booked=false;tracks.push(n)}
+   crew=null;w.build=null;planRails()
+  }
+  else{o.stage='rails';w.path=route(w.at,o.batch[o.index])}
+ }
+}
+// Speeds are horizontal pixels per tick. Integrate each pixel so a fast
+// cart still checks every junction and stops exactly at the job site.
+const CART_MAX=6, CART_CRUISE=3, CART_ACCEL=.026
+function ride(w){
+ if(!w.grounded)return false
+ let continuing=w.cart===clock-1&&w.cartRolling
+ if(!continuing){
+  w.cartSpeed=w.duty?2:mood(w)>=HAPPY?1.25:1
+  w.cartFraction=0
+ }
+ w.cartRolling=false
+ let budgetSpeed=w.cartSpeed,budget=budgetSpeed+w.cartFraction,steps=Math.floor(budget)
+ w.cartFraction=budget-steps
+ let moved=false
+ while(steps-->0){
+  let next=w.path.at(-1),from=w.at
+  if(!next)break
+  let n=edge(from,next),dir=Math.sign(next.x-from.x),drop=next.y-from.y
+  if(!n.rail||!railSpace(n)||n.parent!==(n===next?from:next))break
+  if(drop<0||(!drop&&n.cartDir!==dir))break
+  if(w.cartNext!==next){
+   if(w.x!==from.x||w.y!==from.y)break
+   if(rubble.some(h=>inRubble(h,next)||inRubble(h,from)))break
+   if(!supported(next.x,next.y)||!clearBody(next.x,next.y))break
+  }
+  let x=w.x+dir,y=x>=next.x-2&&x<next.x+2?next.y:from.y
+  if(!clearBody(x,y)||!supported(x,y))break
+  w.x=x;w.y=y;w.dir=dir;w.vy=0;w.cartSlope=grade(n);w.cart=clock;moved=true
+  // Divide by speed so crossing more pixels per tick does not multiply acceleration.
+  if(drop)w.cartSpeed=Math.min(CART_MAX,w.cartSpeed+CART_ACCEL*(drop/2)/budgetSpeed)
+  else if(w.cartSpeed>CART_CRUISE)w.cartSpeed=Math.max(CART_CRUISE,w.cartSpeed-.04)
+  w.cartNext=next
+  if(x===next.x){
+   w.at=next;w.path.pop();w.cartNext=null;rides++;countHaul(w,n)
+  }
+ }
+ w.cartRolling=moved&&w.path.length>0
+ if(!moved)w.cartNext=null
+ return moved
+}
+function travel(w){
+ if(ride(w))return
+ // Each extra pixel goes through the same step, collision and gravity checks.
+ if(mood(w)>=HAPPY)w.stride++
+ else w.stride=0
+ walk(w)
+ if(w.stride>=4){
+  w.stride=0
+  if(w.grounded&&w.path.length)walk(w)
+ }
+}
+function masonryTask(w){
+ if(raid?.alert||!workshop||!capacity('Dining')||capacity('Dormitory')<workers.length||stock()-reserved<700||(piles.length>22&&(!depot||depot.stage))||
+    workers.filter(d=>d.build?.masonry).length>=2)return false
+ let job=depot&&!depot.stage?depot:works.find(j=>!j.stage&&j.wall&&j.wall.done===j.level)
+ if(!job&&!raid&&gateBuilt){
+  let t=towers.find(t=>t.hp<100&&wealth>=t.need)
+  if(t&&!t.job){
+   job={tower:t,at:t.at,cost:192,loadSize:96,delivered:0,item:t.ever?'tower repairs':'watchtower'}
+   t.job=job;works.push(job)
+  }
+ }
+ if(!job)job=works.find(j=>!j.stage&&j.room&&j.room.slots.length>0)
+ if(!job)return false
+ if(job.delivered===job.cost){
+  job.stage='stone';job.resume=true;w.build=job;w.path=route(w.at,job.at);return true
+ }
+ let source=stacks.filter(s=>s.kind==='stone'&&s.amount-s.outgoing>=job.loadSize)
+  .sort((a,b)=>distance(a.at,job.at)-distance(b.at,job.at))[0]
+ if(!source)return false
+ source.outgoing+=job.loadSize;reserved+=job.loadSize
+ job.masonry=true;job.source=source;job.stage='fetch'
+ w.build=job;w.path=route(w.at,source.at)
+ return true
+}
+function shops(){return rooms.filter(r=>r.ready&&r.type==='Workshop')}
+function benchList(shop){return [2,4,6,8,10,12].slice(0,Math.min(6,4+upgradePoints(shop)))}
+function workshopTask(w){
+ if(!workshop||!orders.length)return false
+ let stocked=orders.filter(o=>o.stage==='stocked').sort((a,b)=>priority(a)-priority(b)||distance(w.at,a.shop.rack)-distance(w.at,b.shop.rack))[0]
+ if(stocked){
+  stocked.stage='claimed';w.build=stocked;w.path=route(w.at,stocked.shop.rack);return true
+ }
+ for(let o of orders.filter(o=>o.stage==='supplied').sort((a,b)=>priority(a)-priority(b)||distance(w.at,a.shop.input)-distance(w.at,b.shop.input))){
+  let bench=benchList(o.shop).find(i=>!orders.some(j=>j.shop===o.shop&&j.bench===i&&['to bench','crafting'].includes(j.stage)))
+  if(!bench)continue
+  o.bench=bench;o.stage='to bench';w.build=o;w.path=route(w.at,o.shop.nodes[bench]);return true
+ }
+ let o=orders.filter(o=>o.stage==='requested').sort((a,b)=>priority(a)-priority(b))[0]
+ if(!o||stock()-reserved<o.cost)return false
+ let best=Infinity
+ for(let shop of shops()){
+  let queue=orders.filter(j=>j.shop===shop)
+  if(queue.filter(j=>['fetch','stone','supplied'].includes(j.stage)).length>=3)continue
+  for(let source of stacks){
+   if(source.kind!=='stone'||source.amount-source.outgoing<o.cost)continue
+   let cost=distance(w.at,source.at)+distance(source.at,shop.input)+distance(shop.rack,o.slot.at)+queue.length*600
+   if(cost<best){best=cost;o.source=source;o.shop=shop}
+  }
+ }
+ if(best===Infinity)return false
+ o.source.outgoing+=o.cost
+ reserved+=o.cost;o.stage='fetch';w.build=o;w.path=route(w.at,o.source.at)
+ return true
+}
+function buildStep(w){
+ let o=w.build
+ if(o.road){cutRoad(w);return}
+ if(o.trade){tradeStep(w,o);return}
+ if(o.gild){gild(w,o);return}
+ if(o.rail){layRail(w,o);return}
+ switch(o.stage){
+  case 'fetch':{
+   const amount=o.loadSize??o.cost
+   o.source.outgoing-=amount;o.source.amount-=amount
+   if(!o.source.amount&&!o.source.incoming)o.source.kind=null
+   reserved-=amount;spent+=amount;if(!o.masonry)issued+=o.cost
+   o.stage='stone'
+   w.path=route(w.at,o.masonry?o.at:o.shop.input);break
+  }
+  case 'stone':
+   if(o.masonry){
+    if(!o.resume)o.delivered+=o.loadSize
+    o.resume=false
+    if(o.delivered<o.cost){o.stage=null;w.build=null}
+    else{o.stage='installing';w.wait=120}
+    break
+   }
+   o.stage='supplied';w.build=null;break
+  case 'to bench':
+   o.stage='crafting';w.wait=Math.ceil((DAY/2)/efficiency(o.shop));break
+  case 'crafting':
+   o.stage='to rack';w.path=route(w.at,o.shop.rack);break
+  case 'to rack':
+   o.stage='stocked';w.build=null;break
+  case 'claimed':
+   o.stage='delivery';w.path=route(w.at,o.slot.at);break
+  case 'delivery':
+   o.stage='installing';w.wait=35;break
+  case 'installing':
+   o.stage='installed'
+   if(o.masonry){
+    if(o.wall&&o.wall.done!==o.level){o.stage=null;w.build=null;break}
+    if(o.depot){
+     news='Trade depot ready on the east slope'
+    }else if(o.tower){
+     let t=o.tower,old=t.hp
+     t.hp=Math.min(100,old+25);t.ever=true;t.job=null
+     wealth+=(t.hp-old)*TOWER_VALUE
+    }else{
+     if(o.wall)o.wall.done++
+     if(!gateBuilt&&fort.every(f=>f.done===f.levels))gateBuilt=true
+     wealth+=o.wall?96:160
+    }
+    builtStone+=o.cost
+    let defense=o.tower||o.wall
+    if(defense&&defenseComplete(defense)){
+     if(defense.inlay)crown(fort,defense)
+     else if(defense.royal&&defense.pendingGems)encrust(fort,defense)
+    }
+    if(o.inlay)crown(o.room,o)
+    works.splice(works.indexOf(o),1);w.build=null;break
+   }
+   o.room.slots.push(o.slot)
+   if(o.item==='planter')o.room.planted=clock-DAY*.36
+   orders.splice(orders.indexOf(o),1);w.build=null;break
+ }
+}
+function carrying(w){if(w.duty)return false;return w.smithing?.phase==='copper'||w.smithing?.phase==='kits'||w.load||w.cargo||['export','import','gold','inlay','stone','delivery','to rack','collect copper','rails'].includes(w.build?.stage)}
+function growth(r){
+ return Math.min(1,(clock-r.planted)*efficiency(r)/(DAY*.68))
+}
+// Shelves accept simultaneous deliveries. Reserve the portions in transit,
+// including loads set aside during an alarm, rather than locking the shelf.
+function pantrySpace(type){
+ let item=type==='Farm'?'food':'ale'
+ let space=capacity('Pantry')-(item==='food'?food:ale)-market.imports[item]
+ function load(d){
+  if(d.cargo===type)return d.batch
+  if(d.fetch===type)return 6
+  return 0
+ }
+ for(let w of workers)space-=load(w)+load(w.recover||{})
+ for(let task of salvage)space-=load(task)
+ return Math.max(0,space)
+}
+function unload(w){
+ if(!capacity('Pantry'))return false
+ for(let type of ['Farm','Brewery']){
+  if(!wagon[type]||pantrySpace(type)<6||workers.some(d=>d.fetch===type||d.cargo===type))continue
+  w.fetch=type;w.path=route(w.at,wagon.at);return true
+ }
+ return false
+}
+// Book portions before the walk so two diners cannot chase the last meal.
+function mealBooking(w,limit){
+ let orders=workers.map(d=>d.visit).filter(v=>v?.activity==='meal'&&!v.started)
+ let eat=w.hunger<=Math.max(limit,market.servings.food.length?52:0)&&food>orders.filter(v=>v.eat).length
+ let drink=w.thirst<=Math.max(limit,market.servings.ale.length?52:0)&&ale>orders.filter(v=>v.drink).length
+ return eat||drink?{eat,drink}:null
+}
+function consume(w,item){
+ let origin=market.servings[item].shift()
+ if(item==='food')food--
+ else ale--
+ if(origin!==undefined)w.treatUntil=clock+DAY*.6
+ return origin===undefined?'local':origin?'elf':'human'
+}
+function visitRoom(w,types,activity,limit=40){
+ let meal=activity==='meal'?mealBooking(w,limit):null
+ if(activity==='meal'&&!meal)return false
+ let choice,cost=Infinity
+ for(let r of rooms){
+  if(!r.ready||!types.includes(r.type))continue
+  if(activity==='work'&&(wagon[r.type]||workers.some(d=>d.fromWagon&&d.cargo===r.type)||(r.type==='Farm'&&growth(r)<1)||!pantrySpace(r.type)))continue
+  for(let slot of places(r)){
+   if((activity!=='deliver'&&slot.owner)||activity==='work'&&slot.last===day)continue
+   let d=distance(w.at,slot.at)-(activity==='leisure'&&(slot.base||slot).instrument?5000:0)
+   if(d<cost){cost=d;choice={r,slot,activity,...meal}}
+  }
+ }
+ if(!choice)return false
+ w.visit=choice
+ if(activity!=='deliver')choice.slot.owner=w
+ w.path=route(w.at,choice.slot.at)
+ return true
+}
+function useRoom(w){
+ let {r,slot,activity}=w.visit
+ if(activity==='deliver'){
+  if(w.cargo==='Farm')food+=w.batch
+  else ale+=w.batch
+  w.cargo=null;w.batch=0;w.fromWagon=false;w.visit=null;return
+ }
+ if(activity==='leisure'){
+  if(!w.serving){
+   w.serving=true;w.visit.began=clock;w.visit.mug=ale>workers.length
+   if(w.visit.mug&&ale>workers.filter(d=>d.visit?.drink&&!d.visit.started).length)w.visit.bottle=consume(w,'ale');else w.visit.mug=false
+   w.wait=400;return
+  }
+  w.cheerBonus=(slot.base||slot).instrument?30:9;w.cheerUntil=clock+DAY*((slot.base||slot).instrument?2.1:.7)*efficiency(r);w.nextLeisure=clock+DAY*.28
+  slot.owner=null;w.visit=null;w.serving=false;return
+ }
+ if(!w.serving){
+  w.serving=true
+  if(activity==='meal'){
+   let v=w.visit
+   v.started=clock;v.course=[]
+   if(v.eat&&food)v.course.push({item:'food',origin:consume(w,'food')})
+   if(v.drink&&ale)v.course.push({item:'ale',origin:consume(w,'ale')})
+   v.duration=Math.max(105,Math.round(155/efficiency(r)))
+   w.wait=v.duration*v.course.length
+  }else w.wait=Math.ceil((activity==='sleep'?500:175)/efficiency(r))
+  return
+ }
+ if(activity==='meal'){
+  for(let c of w.visit.course){
+   let stat=c.item==='food'?'hunger':'thirst'
+   w[stat]=Math.min(100,w[stat]+(c.origin==='local'?70:90))
+  }
+ }else if(activity==='sleep')w.rest=Math.min(100,w.rest+70)
+ else{
+  let i=r.slots.indexOf(slot),bonus=upgradePoints(r),n=r.slots.length
+  let amount=Math.min(pantrySpace(r.type),slot.units+Math.floor(bonus/n)+(i<bonus%n?1:0))
+  if(amount){
+   w.cargo=r.type;w.batch=amount;slot.last=day;r.last=day;r.planted=clock
+  }
+ }
+ slot.owner=null;w.visit=null;w.serving=false
+}
+function hungry(w,limit=30){
+ return (w.hunger<=Math.max(limit,market.servings.food.length?52:0)&&food>0)||
+        (w.thirst<=Math.max(limit,market.servings.ale.length?52:0)&&ale>0)
+}
+function prepareTrip(w,target,haul,destination=root){
+ // Include the loaded return and a margin for steps, queuing and meals.
+ let ticks=distance(w.at,target)+(haul?1.45:1)*distance(target,destination)+500
+ let reserve=Math.min(78,Math.max(30,ticks*70/DAY))
+ if(hungry(w,reserve)&&visitRoom(w,['Dining'],'meal',reserve))return true
+ if(w.rest<=reserve&&visitRoom(w,['Dormitory'],'sleep'))return true
+ return false
+}
+const GOLD_COST=12,ROYAL_VALUE=600,GEM_COST=6,OPULENT_VALUE=1200
+let goldUsed,gilder,royalIndex
+function royalCount(r){return r?.royals||0}
+function upgradePoints(r){return royalCount(r)+(r.opulent||0)}
+function efficiency(r){return 1+.04*upgradePoints(r)}
+function royalPieces(r){
+ return [...r.slots,...r.panels.filter(p=>p.stage==='installed')]
+}
+function royalTask(w){
+ if(gilder||raid?.alert||!workshop||!facility('Armory')||!facility('Forge'))return false
+ let gems=stacks.find(b=>b.kind==='gem'&&b.amount-b.outgoing>=GEM_COST)
+ let gold=stacks.find(b=>b.kind==='gold'&&b.amount-b.outgoing>=GOLD_COST)
+ if(!gems&&!gold)return false
+ let choices=[]
+ for(let r of rooms){
+  if(!r.ready||!r.slots.length)continue
+  // Give each room a turn before returning for another piece.
+  let rank=10*(royalCount(r)+(r.opulent||0))+(r.type==='Storage'?4:0)
+  let preferWall=royalCount(r)%2===1
+  for(let target of royalPieces(r)){
+   if(target.royal){
+    if(gems&&!target.room&&!target.opulent)choices.push({r,target,rank:rank+(royalCount(r)>2*(r.opulent||0)+1?-.5:1.5)})
+   }else if(gold){
+    choices.push({r,target,rank:rank+(!!target.room===preferWall?0:2)})
+   }
+  }
+ }
+ // Treat the defenses as one more room in the rotation.
+ for(let target of [...fort,...towers]){
+  if(!defenseComplete(target)||target.opulent)continue
+  if(target.royal?gems:gold){
+   let rank=10*(royalCount(fort)+(fort.opulent||0))+3
+   choices.push({r:fort,target,rank})
+  }
+ }
+ if(!choices.length)return false
+ let {r,target}=choices.sort((a,b)=>a.rank-b.rank)[0]
+ let jewel=target.royal,source=jewel?gems:gold,cost=jewel?GEM_COST:GOLD_COST
+ source.outgoing+=cost
+ let shop=shops().sort((a,b)=>distance(source.at,a.center)+distance(a.center,target.at)-distance(source.at,b.center)-distance(b.center,target.at))[0]
+ gilder=w.build={gild:true,shop,jewel,cost,r,target,source,stage:'fetch inlay',item:(jewel?'opulent ':'royal ')+(r===fort?'battlements':target.room?'wall':recipes[r.type]?.[0]||'bench')}
+ w.path=route(w.at,source.at)
+ return true
+}
+function gild(w,o){
+ let b=o.source
+ if(o.stage==='fetch inlay'){
+  b.outgoing-=o.cost;b.amount-=o.cost
+  if(!o.jewel)goldUsed+=o.cost
+  if(!b.amount&&!b.incoming)b.kind=null
+  o.stage='gold';w.path=route(w.at,o.shop.center)
+ }else if(o.stage==='gold'){
+  o.stage='crafting';w.wait=Math.ceil(DAY*.5/efficiency(o.shop))
+ }else if(o.stage==='crafting'){
+  o.stage='inlay';w.path=route(w.at,o.target.at)
+ }else if(o.stage==='inlay'){
+  o.stage='installing';w.wait=65
+ }else{
+  // A raid can destroy the wall while the artisan is away. Keep the
+  // prepared inlay with that panel until the stonework is rebuilt.
+  if(o.r===fort&&!defenseComplete(o.target)){
+   if(o.jewel)o.target.pendingGems=true
+   else o.target.inlay=true
+  }else if(o.jewel){
+   o.target.pendingGems=true
+   if(o.target.royal)encrust(o.r,o.target)
+  }else if(o.target.room&&o.target.stage!=='installed')o.target.inlay=true
+  else crown(o.r,o.target)
+  gilder=null;w.build=null
+ }
+}
+function encrust(r,target){
+ target.pendingGems=false;target.opulent=true
+ r.opulent=(r.opulent||0)+1;wealth+=OPULENT_VALUE
+}
+function crown(r,target){
+ target.royal=true;target.inlay=false;r.royals=royalCount(r)+1;wealth+=ROYAL_VALUE
+ if(target.pendingGems)encrust(r,target)
+}
+function opensStorage(f){
+ // An overloaded stockpile must not block excavation of its own access route.
+ return f.room?.type==='Storage'||f.spine||f.room&&demand()==='Storage'
+}
+function obsoleteDig(f){
+ if(f.left)return false
+ if(f.kind)return faceMineral(f.tip,f.kind)<0
+ let p=f.prospect
+ return !!p&&(hollow[p.y*W+p.x]||!ore[p.y*W+p.x])
+}
+function dropHeading(f){
+ let i=fronts.indexOf(f)
+ if(i>=0)fronts.splice(i,1)
+ if(f.owner?.job===f)f.owner.job=null
+ if(f.kind)surveyFace(f.tip)
+}
+function checkAssignment(w){
+ // Change destination only at a complete tread, never mid-step.
+ let f=w.job
+ if(f&&!f.left&&(f.kind||f.prospect)&&obsoleteDig(f)){
+  dropHeading(f);w.path=[]
+ }
+ if(w.pick&&(!piles.includes(w.pick)||w.pick.owner!==w)){
+  let p=w.pick
+  if(p.owner===w&&p.bay){
+   p.bay.incoming-=p.amount
+   if(!p.bay.amount&&!p.bay.incoming)p.bay.kind=null
+   p.owner=p.bay=null
+  }
+  w.pick=null;w.path=[]
+ }
+ let o=w.build
+ if(o?.trade&&!o.ship.open&&o.stage==='fetch export'){
+  tradeStep(w,o);w.path=[]
+ }
+ if(o?.trade&&!o.ship.open&&o.stage==='export'){
+  // Bring the unsold cargo back to its stack, not to an empty depot.
+  o.ship.pending-=o.value;o.ship.haulers--
+  let p={at:w.at,amount:o.amount,kind:o.item}
+  let bay=availableBay(p)
+  w.path=[];w.build=null
+  if(bay){
+   bay.kind=p.kind;bay.incoming+=p.amount;w.load={...p,bay,returned:true}
+   w.path=route(w.at,bay.at)
+  }else piles.push(p)
+ }
+ if(w.visit?.activity==='work'&&!w.serving){
+  let {slot,r}=w.visit
+  if(slot.last===day||!pantrySpace(r.type)){
+   slot.owner=null;w.visit=null;w.path=[]
+  }
+ }
+}
+function resumeRouteAfterRest(w,saved){
+ w.respite=null
+ let path=resumeRoute(w,saved)
+ w.respite=saved
+ return path
+}
+function resumeRoute(w,d){
+ // Physical cargo and work in progress stay where the alarm interrupted them.
+ // Empty-handed workers can go straight to their next destination.
+ if(w.load||w.cargo||w.serving||w.respite||w.smithing||w.build||w.recover)return route(w.at,d.origin)
+ if(w.job&&obsoleteDig(w.job))dropHeading(w.job)
+ let target=w.job?.tip||w.pick?.at||w.visit?.slot.at||(w.fetch?wagon.at:null)
+ d.path=target?route(w.at,target):[]
+ d.wait=0
+ return []
+}
+function order(w){
+ if(w.cargo){if(!visitRoom(w,['Pantry'],'deliver'))w.wait=10;return}
+ if(hungry(w)&&visitRoom(w,['Dining'],'meal'))return
+ if(w.rest<=30&&visitRoom(w,['Dormitory'],'sleep'))return
+ if(salvage.length){
+  w.recover=salvage.shift();w.path=route(w.at,w.recover.origin);return
+ }
+ let rescue=rubble.find(h=>h.miner===w||!h.miner||!workers.includes(h.miner))
+ if(rescue){
+  rescue.miner=w;w.path=route(w.at,rescue.at)
+  if(!w.path.length)clearRubble(w,w.at)
+  return
+ }
+ if(depot&&!depot.stage&&masonryTask(w))return
+ if(workshopTask(w)||startSmith(w))return
+ if(unload(w)||visitRoom(w,['Farm','Brewery'],'work'))return
+ if(roadWork(w)||barter(w)||royalTask(w))return
+ for(let f of [...fronts])if(!f.owner&&obsoleteDig(f))dropHeading(f)
+ let priority=f=>f.room?6:coastRoad.plan.has(f.project)?5:f.treasure?4:f.spine?.name==='Summit'&&f.dy>0?2:f.kind||0
+ let f=fronts.filter(f=>!f.owner&&(!f.project||f.project==='foothold'||day>=3)&&(piles.length<24||opensStorage(f))).sort((a,b)=>
+  priority(b)-priority(a)||distance(w.at,a.tip)-distance(w.at,b.tip))[0]
+ if(f){if(prepareTrip(w,f.tip,false))return;w.job=f;f.owner=w;w.path=route(w.at,f.tip);return}
+ if(!railTask(w)&&!masonryTask(w)&&!claimLoad(w)){
+  if(clock>=(w.nextLeisure||0)&&visitRoom(w,['Tavern'],'leisure'))return
+  w.wait=25
+ }
+}
+// Open one deeper quarry gallery at a time. Its staircase branches below
+// the existing deep stores, leaving each previous gallery accessible.
+function commission(n,dx,dy,len,project){
+ let planned=coastRoad.plan.get(project)
+ if(planned&&planned.x===n.x&&planned.y===n.y&&planned.dy===dy&&planned.len===len&&dx===4){
+  fronts.push({tip:n,dx,dy,len,h:12,i:0,owner:null,project})
+ }else if(!branch(n,dx,dy,len,12))return false
+ n.junction=true
+ fronts.at(-1).project=project
+ return true
+}
+function expandMountain(n,project){
+ switch(project){
+ case 'foothold': commission(n,4,0,40,'approach');break
+ case 'approach': commission(n,4,-2,40,'ascent');break
+ case 'ascent': commission(n,4,0,(summit-n.x)/4,'ridge');break
+ case 'ridge':
+  commission(n,4,0,(eastX-n.x)/4,'portal')
+  Object.assign(stairwells[1],{bottom:n,upperTip:n,upperCount:0})
+  break
+ case 'west landing':
+  commission(n,-4,-2,24,'west rise')
+  commission(n,-4,2,20,'west decline')
+  break
+ case 'west rise':
+ case 'west decline':commission(n,-4,0,36,'west drift');break
+ case 'mine access':
+  quarry=n;n.junction=true;gallery(n,205,14,true)
+  break
+ case 'portal':
+  depot={at:n,cost:480,loadSize:96,delivered:0,item:'trade depot',depot:true}
+  works.push(depot);news='East entrance opened'
+  break
+ }
+}
+// Revisit exposed faces even when the original vein or cavern was already worked.
+function workKnownOre(kind){
+ let choices=[]
+ for(let n of segments){
+  if(n.outside||n.indoor)continue
+  if(faceMineral(n,kind)>=0){
+   if(fronts.some(f=>f.kind===kind&&Math.abs(f.tip.x-n.x)<=8&&Math.abs(f.tip.y-n.y)<=4))return true
+   fronts.push({tip:n,kind,owner:null})
+   return true
+  }
+ }
+ if(kind===3)return false
+ let deposits=veins.filter(v=>v.kind===kind)
+ for(let deposit of deposits){
+  let samples=deposit.samples
+  if(!samples.length)continue
+  let left=samples[0].x-44,right=samples.at(-1).x+44
+  let points=[]
+  for(let p of samples){
+   let y=p.y
+   while(y<p.y+6&&hollow[y*W+p.x])y++
+   if(ore[y*W+p.x]===kind&&!hollow[y*W+p.x])points.push({x:p.x,y})
+  }
+  if(!points.length)continue
+  for(let n of segments){
+   if(n.x<left||n.x>right||n.indoor||n.ladder||n.connector||n.outside)continue
+   for(let p of points){
+    let dx=p.x-n.x,dy=p.y+4-n.y
+    if(Math.abs(dx)>44||Math.abs(dy)>22||!dx)continue
+    let len=Math.ceil(Math.abs(dx)/4),rise=Math.round(dy/len)
+    if(Math.abs(rise)>2||Math.abs(dy-rise*len)>6)continue
+    let cost=len+Math.max(0,p.y-Y)/24
+    choices.push({n,p,step:Math.sign(dx)*4,rise,len,cost})
+   }
+  }
+ }
+ choices.sort((a,b)=>a.cost-b.cost)
+ for(let {n,p,step,rise,len} of choices){
+  if(!prospect(n,p,step,rise,len))continue
+  fronts.at(-1).treasure=true
+  return true
+ }
+ return false
+}
+function seekTreasure(){
+ if(wealth>=wealthGoal)wealthGoal=wealth+6000
+ wealthGoal=Math.max(wealthGoal,workers.length*1200)
+ if(!workshop||abyss||fronts.some(f=>f.treasure||f.prospect||f.kind||f.ladder||f.survey))return
+ let gap=wealthGoal-wealth
+ if(stock('gem')<GEM_COST*Math.min(4,Math.ceil(gap/OPULENT_VALUE))){
+  if(workKnownOre(3))return
+  for(let cave of caves){
+   if(!cave.gem||cave.access)continue
+   for(let n of segments){
+    let i=n.x-cave.x+cave.rx
+    if(n.hall||n.slope||n.stairwell||n.ladder||n.connector||i<6||i>=cave.roof.length-6)continue
+    let depth=cave.roof[i]-n.y
+    if(depth<=0||depth>62)continue
+    if(!branch(n,0,2,Math.ceil((cave.bed[i]-n.y)/2),12))continue
+    cave.access=n;n.junction=true
+    Object.assign(fronts.at(-1),{ladder:cave,treasure:true})
+    return
+   }
+  }
+ }
+ if(stock('gold')<GOLD_COST*Math.min(6,Math.ceil(gap/ROYAL_VALUE)))workKnownOre(2)
+}
+function surveyLevel(reason){
+ // Sweep unworked ground to either side of existing landings before sinking a new level.
+ let levels=stairLandings.slice().sort((a,b)=>a.y-b.y)
+ for(let n of levels){
+  if(reason==='gems'&&n.y<Y+100)continue
+  for(let dx of [-4,4]){
+   if(n.surveyed?.has(dx))continue
+   let len=0,fresh=0
+   for(let i=1;i<=56;i++){
+    let x=n.x+dx*i,y=n.y
+    if(y<surface[x]+22||rooms.some(r=>crossesHall({x,top:y-12,bottom:y},r)))break
+    if(!hollow[(y-5)*W+x])fresh++
+    len=i
+   }
+   if(fresh<10)continue
+   n.surveyed??=new Set()
+   n.surveyed.add(dx)
+   if(!branch(n,dx,0,len,12))continue
+   fronts.at(-1).survey=reason
+   news='Prospecting for '+reason+' on an existing floor'
+   return true
+  }
+ }
+ return false
+}
+function gallery(n,len,height,main){
+ // Stop at the last clear column instead of bridging a cavern or another flight.
+ while(len>=4&&!branch(n,4,0,len,height,main))len--
+ if(len>=4&&!main)fronts.at(-1).quarry=true
+}
+function quarryDemand(){
+ if(!quarry||quarry.y+36>BEDROCK-20||stock()-reserved>=4900||fronts.some(f=>f.quarry))return
+ quarry.junction=true
+ if(!branch(quarry,4,2,quarry.y===Y+168?48:16))return
+ fronts.at(-1).quarry=true
+}
+function localDelving(n){
+ // Service landings at the deep mine supply housing and meals near the ore stores.
+ if(branch(n,4,-2,12))fronts.at(-1).service=true
+}
+function dawn(){
+ seekTreasure()
+ reviewTraffic()
+ day++
+ resourceFloor()
+ let n=workers.length
+ if(abyss)news='Demons rising from the depths'
+ else if(!n)news='Colony lost'
+ else if(capacity('Dormitory')<=n)news='Birth on hold - no spare bed'
+ else if(capacity('Farm')<=n)news='Birth on hold - expand food production'
+ else if(!capacity('Pantry'))news='Birth on hold - pantry needed'
+ else{
+  workers.push(dwarf(n))
+  births++
+  news='A dwarf was born! / '+births+' births'
+ }
+ planRooms()
+}
+function exposed(k){
+ return ore[k]&&!hollow[k]&&(hollow[k-1]||hollow[k+1]||hollow[k-W]||hollow[k+W])
+}
+function canPick(n,x,y){
+ let dx=x-n.x,dy=y-(n.y-5)
+ if(Math.abs(dx)>8||dy< -10||dy>9||!exposed(y*W+x))return false
+ // Trace the swing from the miner's hand to the exposed face.
+ let length=Math.max(Math.abs(dx),Math.abs(dy))
+ for(let i=1;i<length;i++){
+  let sample=(n.y-5+Math.round(dy*i/length))*W+n.x+Math.round(dx*i/length)
+  if(!hollow[sample])return false
+ }
+ return true
+}
+function faceMineral(n,kind=0){
+ let best=-1
+ for(let y=n.y-15;y<=n.y+4;y++)for(let x=n.x-8;x<=n.x+8;x++){
+  let k=y*W+x
+  if(!ore[k]||kind&&ore[k]!==kind||!canPick(n,x,y))continue
+  if(best<0||ore[k]>ore[best])best=k
+  if(kind||ore[best]===3)return best
+ }
+ return best
+}
+function reachableFace(p){
+ if(!exposed(p.y*W+p.x))return false
+ let standing=segments.find(n=>canPick(n,p.x,p.y))
+ if(!standing)return false
+ surveyFace(standing)
+ return true
+}
+function crystalAccess(n,cave){
+ // The bed is a walkable contour, not a new excavation or a rail surface.
+ n.cavern=cave
+ for(let dir of [-1,1]){
+  let previous=n
+  for(let x=n.x+dir;Math.abs(x-cave.x)<=cave.rx;x+=dir){
+   let index=x-cave.x+cave.rx,y=cave.bed[index]
+   if(y-cave.roof[index]<8||Math.abs(y-previous.y)>2)break
+   let step=node(previous,x,y)
+   step.cavern=cave
+   surveyFace(step)
+   previous=step
+  }
+ }
+}
+function surveyFace(n){
+ let k=faceMineral(n)
+ if(k<0)return
+ let kind=ore[k]
+ if(fronts.some(f=>f.kind===kind&&((Math.abs(f.tip.x-n.x)<=4&&Math.abs(f.tip.y-n.y)<=2)||
+   (Math.abs(f.tip.x-n.x)<=16&&Math.abs(f.tip.y-n.y)<=18&&faceMineral(f.tip,kind)===k))))return
+ fronts.push({tip:n,kind,owner:null})
+}
+function mineFace(w,f){
+ let k=faceMineral(f.tip,f.kind)
+ if(k<0){
+  fronts.splice(fronts.indexOf(f),1);w.job=null
+  surveyFace(f.tip)
+  return
+ }
+ let x=k%W,y=Math.floor(k/W)
+ w.dir=Math.sign(x-w.x)||w.dir
+ // Extract crystals from their host stone without removing the walking surface.
+ let amount=1
+ if(f.kind===3){
+  while(ore[k+amount*W]===3)amount++
+  for(let i=0;i<amount;i++)ore[k+i*W]=0
+  if(y>BEDROCK)for(let i=0;i<amount;i++)hollow[k+i*W]=1
+  paint(x,y,1,amount,y>BEDROCK?'#301521':'#483e49')
+ }else{
+  hollow[k]=1;ore[k]=0
+  paint(x,y,1,1,'#211f2c')
+ }
+ cut+=amount
+ let pile=piles.find(p=>p.at===f.tip&&!p.owner&&p.kind===materials[f.kind])
+ if(pile)pile.amount+=amount
+ else piles.push({at:f.tip,kind:materials[f.kind],amount})
+ w.wait=3
+}
+function prospect(n,p,step,rise,len){
+ for(let i=1;i<=len;i++){
+  let x=n.x+i*step,y=n.y+i*rise
+  if(y>BEDROCK-4||y<surface[x]+20||rooms.some(r=>crossesHall({x,top:y-12,bottom:y},r)))return false
+ }
+ if(!branch(n,step,rise,len,10))return false
+ n.junction=true
+ fronts.at(-1).prospect=p
+ return true
+}
+function exploreFrom(n,f){
+ if(f.i%8!==0||f.room||f.shaft||f.ladder||f.prospect||f.spine)return
+ let gallery=f.main||f.quarry||f.service||f.project||f.survey
+ if(!gallery)return
+ let options=[]
+ for(let seam of veins){
+  if(seam.sensed)continue
+  for(let p of seam.samples){
+   let dx=p.x-n.x,dy=p.y+4-n.y
+   if(Math.abs(dx)<5||Math.abs(dx)>40||Math.abs(dy)>24||hollow[p.y*W+p.x])continue
+   let len=Math.ceil(Math.abs(dx)/4),step=Math.sign(dx)*4
+   let rise=Math.max(-2,Math.min(2,Math.round(dy/len)))
+   // Skip a backtrack down the tunnel just excavated, or a parallel duplicate.
+   if(!rise&&!f.dy||rise*f.dy*step*f.dx>0||Math.abs(dy-rise*len)>8)continue
+   options.push({p,seam,len,step,rise,score:len-(seam.kind===2?12:0)})
+  }
+ }
+ for(let {p,seam,len,step,rise} of options.sort((a,b)=>a.score-b.score)){
+  if(reachableFace(p)){seam.sensed=true;break}
+  if(!prospect(n,p,step,rise,len))continue
+  seam.sensed=true
+  break
+ }
+ if(f.service||f.project||f.dy)return
+ let cave=caves.find(c=>!c.access&&Math.abs(c.x-n.x)<c.rx-6&&c.y>n.y&&c.roof[n.x-c.x+c.rx]-n.y<55)
+ if(cave){
+
+  let bottom=cave.bed[n.x-cave.x+cave.rx]
+  if(branch(n,0,2,Math.ceil((bottom-n.y)/2),12)){cave.access=n;n.junction=true;fronts.at(-1).ladder=cave}
+ }
+}
+function checkCollapse(f,n){
+ if(!f.dx||!f.dy)return
+ n.slope=f.dy*Math.sign(f.dx);n.headroom=f.height
+ if(f.shoredUntil>=f.i)return
+ // Compare independent flights at the same column. Opposing slopes can fork safely.
+ let other=segments.find(m=>m!==n&&m.x===n.x&&m.slope*n.slope>0&&Math.abs(m.y-n.y)<(m.y>n.y?m.headroom:f.height))
+ if(!other)return
+ f.shoredUntil=f.i+Math.ceil(f.height/Math.abs(f.dy))
+ let top=Math.min(n.y,other.y)-14,bottom=Math.max(n.y,other.y)
+ let cells=[]
+ for(let x=n.x-6;x<n.x+2;x++)for(let y=bottom-1;y>=top;y--){
+  let k=y*W+x
+  if(hollow[k]){cells.push(k);hollow[k]=0}
+ }
+ if(!cells.length)return
+ rubble.push({at:n,x:n.x-2,top,bottom,cells,total:cells.length})
+ news='Cave-in! Parallel stairs collapsed'
+ for(let victim of [...workers]){
+  if(victim.duty?.body||Math.abs(victim.x-(n.x-2))>4||victim.y<=top||victim.y>bottom+7)continue
+  if(!victim.duty)victim.duty={origin:victim.at,path:victim.path,wait:victim.wait}
+  die(victim)
+ }
+}
+function inRubble(h,n){return Math.abs(h.x-n.x)<=6&&n.y>h.top&&n.y<=h.bottom+8}
+function clearRubble(w,n){
+ if(!rubble.length)return false
+ let heap=rubble.find(h=>inRubble(h,n))
+ if(!heap)return false
+ if(!workers.includes(w)&&!w.demon)return true
+ w.clearing=clock+3
+ if(heap.lastCut!==clock){
+  heap.lastCut=clock
+  hollow[heap.cells.pop()]=1
+  if(!heap.cells.length){
+   rubble.splice(rubble.indexOf(heap),1)
+   piles.push({at:w.at,kind:'stone',amount:Math.ceil(heap.total/4)})
+   news='Collapsed stairs cleared and reinforced'
+  }
+ }
+ return true
+}
+function dig(w,f){
+ if(clearRubble(w,f.tip))return
+ if(f.prospect&&!f.left){
+  let p=f.prospect
+  if(hollow[p.y*W+p.x]||reachableFace(p)){
+   fronts.splice(fronts.indexOf(f),1);w.job=null
+   return
+  }
+ }
+ if(!f.left){
+  let y=f.tip.y+f.dy,x=f.tip.x+f.dx
+  if(f.ladder&&f.i+1===f.len)y=f.ladder.bed[x-f.ladder.x+f.ladder.rx]
+  f.next=node(f.tip,x,y)
+  if(f.room&&f.i>=f.room.lead)f.h=f.room.roof[f.i-f.room.lead]
+  f.height=f.h+(f.dy?2:0)
+  f.left=4*f.height;f.amounts=[0,0,0,0]
+ }
+ let n=f.next
+ for(let i=0;i<2&&f.left;i++){
+  let k=--f.left,x=n.x-2+(k%4),y=n.y-1-Math.floor(k/4)
+  if(f.ladder&&y>=f.ladder.bed[x-f.ladder.x+f.ladder.rx])continue
+  if(hollow[y*W+x])continue
+  hollow[y*W+x]=1;f.amounts[ore[y*W+x]]++
+  paint(x,y,1,1,y===n.y-f.height?'#14141f':'#211f2c');cut++
+ }
+ if(f.left)return
+ segments.push(n);(n.parent.exits??=[]).push(n);n.history=[0,0,0];n.today=0
+ if(f.dx)buildFloor(n,f.dy!==0)
+ focus=f.tip=n;f.i++
+ if(f.project){
+  n.project=f.project
+  if(f.project==='portal'||f.project==='ridge')highRoad=n
+  if(!highPoint||n.y<highPoint.y)highPoint=n
+  if(f.project.startsWith('west')&&(!westMine||n.x<westMine.x))westMine=n
+ }
+ if(f.dx<0)n.junction=true
+ if(f.shaft&&f.dx){
+  n.connector=true;n.junction=true
+  if(f.i<f.len)f.shaft.steps.push(n)
+ }else if(f.ladder||f.shaft){n.ladder=true;n.shaft=f.shaft;ladders.push(n)}
+ surveyFace(n)
+ exploreFrom(n,f)
+ f.amounts.forEach((amount,i)=>{
+  if(amount)piles.push({at:n,amount,kind:materials[i]})
+ })
+ if(!f.ladder&&!f.shaft&&f.i%10===4&&(!f.room||f.i<=f.room.lead)){
+  paint(n.x-2,n.y-f.height,2,f.height,'#573b32')
+ }
+ w.path=[n]
+ if(f.room&&f.i<=f.room.lead){
+  n.hall=f.room;f.room.approach.push(n)
+ }
+ if(f.room&&f.i>f.room.lead){
+  n.indoor=true;n.hall=f.room
+  if(!f.room.nodes)f.room.nodes=[]
+  f.room.nodes.push(n)
+ }
+ if(f.project==='portal'&&n.x===stairwells[2].x)stairwells[2].bottom=n
+ if(f.spine){
+  n.stairwell=f.spine.name
+  if(n.y<highPoint?.y)highPoint=n
+ }
+ if(f.i===f.len){
+  fronts.splice(fronts.indexOf(f),1);w.job=null
+  if(f.ladder){
+   let cave=f.ladder;cave.bottom=n
+   crystalAccess(n,cave)
+   if(cave.monster)beasts.push({at:n,x:n.x,y:n.y,hp:16,cd:0,path:[],grounded:true,vy:0,awake:true})
+  }
+  if(f.shaft){openShaft(f.shaft);f.shaft.open=true}
+  if(f.project)expandMountain(n,f.project)
+  if(f.room){finishRoom(f.room,n);planShaft(f.room)}
+  if(f.service||f.landing){landing(n);sites.at(-1).miners=!!f.service;planRooms()}
+  if(f.spine)finishFlight(n,f.spine,f.index)
+  if(f.quarry&&f.dy){
+   quarry=n;n.junction=true
+   gallery(n,144,18,false)
+  }
+ }
+ if(f.main&&f.i%60===16){n.junction=true;localDelving(n);planRooms()}
+ if(f.main&&f.i%50===40&&f.i<150){n.junction=true;branch(n,4,2,32)}
+ if(!f.project&&!f.shaft&&!f.service&&!f.ladder&&!f.prospect&&!f.quarry&&!f.spine&&!f.landing&&f.dy&&f.i===f.len){
+  // The terminal node is a shared landing, never cut back into the stairs.
+  // Keep a short level approach and keep the next descent clear of the room.
+  const r={type:'Storage',deep:true,entry:n,site:{at:n},lead:3,ready:false,slots:[],last:0}
+  designHall(r)
+  if(roomFits(r)&&branch(n,4,0,r.lead+specs.Storage.len,14,false,r))rooms.push(r)
+ }
+ checkCollapse(f,n)
+}
+// A narrow central collider keeps boots on a single tread. Sprites can overhang.
+function clearBody(x,y){
+ if(x<0||x>=W||y<8||y>=H)return false
+ for(let h=1;h<=8;h++)if(!hollow[(y-h)*W+x])return false
+ return true
+}
+function supported(x,y){
+ return y>=H||!hollow[y*W+x]||floor[y*W+x]!==0
+}
+function fall(w,dropThrough=false){
+ w.vy=Math.min(4,w.vy+0.38)
+ let end=w.y+w.vy
+ for(let y=dropThrough?w.y+1:Math.ceil(w.y);y<=end;y++){
+  if(supported(w.x,y)){
+   w.y=y;w.vy=0;w.grounded=true;return
+  }
+ }
+ w.y=end;w.grounded=false
+}
+function walk(w){
+ let n=w.path[w.path.length-1],dir=Math.sign(n.x-w.x)
+ if(clearRubble(w,n)||clearRubble(w,w.at))return
+ if(n.cavern&&n.cavern===w.at.cavern){
+  w.dir=dir;w.x=n.x;w.y=n.y;w.at=n;w.path.pop()
+  w.grounded=true;w.vy=0
+  if(carrying(w)&&clock%3===0)w.wait=1
+  return
+ }
+ if(n.x===w.x&&n.y!==w.y&&(n.ladder||w.at.ladder)){
+  w.y+=Math.sign(n.y-w.y);w.climbing=true;w.grounded=true;w.vy=0
+  if(w.y===n.y){w.at=n;w.path.pop();w.climbing=false}
+  return
+ }
+ if(n.outside||w.at.outside){
+  w.dir=dir;w.x=n.x;w.y=n.y;w.at=n;w.path.pop()
+  if(carrying(w)&&clock%3===0)w.wait=1
+  return
+ }
+ if(dir){
+  let x=w.x+dir,y=w.y
+  // Only use the selected staircase at a junction with a horizontal bridge.
+  let entering=x>=n.x-2&&x<n.x+2
+  if(entering&&n.y<y){
+   // Step onto the planned tread. A shallower lip of ore can disappear mid-stride.
+   if(y-n.y>2||!supported(x,n.y)||!clearBody(x,n.y)||!clearBody(w.x,n.y))return
+   y=n.y
+  }
+  if(!clearBody(x,y))return
+  w.dir=dir;w.x=x;w.y=y
+  let drop=entering&&n.y>y&&hollow[y*W+x]&&floor[y*W+x]
+  if(drop||!supported(x,y)){fall(w,drop);return}
+ }
+ if(w.x===n.x&&w.y===n.y){countHaul(w,edge(w.at,n));w.at=n;w.path.pop()}
+ if(carrying(w)&&clock%3===0)w.wait=1
+}
+const ROUGH_TICKS=200,ROUGH_GAIN=15
+function exhausted(w){
+ if(!w.rough){
+  if(w.rest>0)return false
+  if(w.visit?.activity==='sleep'&&!w.path.length)return false
+  // At zero energy a distant bunk is out of reach. Keep the exact
+  // path, load and reservations so the interrupted task can resume.
+  if(!w.path.length&&!w.recover&&!w.smithing&&!w.visit&&!w.load&&!w.cargo&&!w.fetch&&!w.pick&&!w.build&&!w.job
+     &&rooms.some(r=>r.ready&&r.type==='Dormitory'&&places(r).some(s=>!s.owner&&s.at===w.at))
+     &&visitRoom(w,['Dormitory'],'sleep')){
+   w.wait=0
+   return false
+  }
+  w.rough=ROUGH_TICKS
+ }
+ w.rough--
+ w.rest=ROUGH_GAIN*(ROUGH_TICKS-w.rough)/ROUGH_TICKS
+ return true
+}
+// Combat equipment is a single pool. A reserved set stays on the rack until pickup.
+let raid,smith,sets,claimed,metalUsed,raids,nextRaid,report,line,fallen,ruined,salvage,graves
+const COPPER_PER_SET=9, RAID_INTERVAL=3*DAY
+function facility(type){return rooms.find(r=>r.type===type&&r.slots.length)}
+function armories(){return rooms.filter(r=>r.type==='Armory'&&r.slots.length)}
+function kitCount(){return armories().reduce((n,r)=>n+r.kits.length,0)}
+function releaseKit(d){
+ if(!d.kit)return
+ if(d.kit.state==='claimed'){claimed--;d.kit.state='stored'}
+ else if(d.gear)d.arms.kits.splice(d.arms.kits.indexOf(d.kit),1)
+ d.kit=null
+}
+function startSmith(w){
+ if(smith||raid?.alert||kitCount()>=workers.length+2)return false
+ let forge=facility('Forge')
+ let arms=armories().filter(r=>r.kits.length<6).sort((a,b)=>a.kits.length-b.kits.length||distance(w.at,a.center)-distance(w.at,b.center))[0]
+ if(!forge||!arms)return false
+ let source=stacks.filter(b=>b.kind==='copper'&&b.amount-b.outgoing>=COPPER_PER_SET)
+  .sort((a,b)=>distance(a.at,forge.center)-distance(b.at,forge.center))[0]
+ if(!source)return false
+ let count=Math.min(3+upgradePoints(forge),6-arms.kits.length,workers.length+2-kitCount(),Math.floor((source.amount-source.outgoing)/COPPER_PER_SET))
+ source.outgoing+=count*COPPER_PER_SET
+ smith=w;w.smithing={phase:'fetch copper',forge,arms,source,count}
+ w.path=route(w.at,source.at);return true
+}
+function smithStep(w){
+ let f=w.smithing,b=f.source,n=f.count*COPPER_PER_SET
+ if(f.phase==='fetch copper'){
+  b.outgoing-=n;b.amount-=n;metalUsed+=n
+  if(!b.amount&&!b.incoming)b.kind=null
+  f.phase='copper';w.path=route(w.at,f.forge.center)
+ }else if(f.phase==='copper'){
+  f.phase='forging';w.wait=Math.ceil(DAY*.5*f.count/efficiency(f.forge))
+ }else if(f.phase==='forging'){
+  f.phase='kits';w.path=route(w.at,f.arms.center)
+ }else{
+  for(let i=0;i<f.count;i++)f.arms.kits.push({state:'stored',magic:false})
+  sets+=f.count;smith=null;w.smithing=null
+ }
+}
+const TOWER_VALUE=14
+let towers,gateBuilt,watchIndex,quarry
+function defenseComplete(d){return d.watch?d.hp===100:d.done===d.levels}
+function defenseLevel(d){
+ if(defenseComplete(d))return d.opulent?4:d.royal?3:2
+ return (d.watch?d.hp/100:d.done/d.levels)>=.5?1:0
+}
+function loseInlays(d){
+ if(d.opulent)stripGold(fort,d)
+ if(d.royal)stripGold(fort,d)
+}
+function towerDamage(t,amount){
+ let loss=Math.min(t.hp,amount)
+ t.hp-=loss;t.hit=clock+6;wealth-=loss*TOWER_VALUE;raid.lost+=loss*TOWER_VALUE
+ if(!t.hp){loseInlays(t);raid.wrecks++}
+}
+function fireTowers(){
+ for(let t of towers){
+  if(t.hp<=0||t.cd>clock)continue
+  let target=raid.enemies.find(e=>e.hp>0&&e.x<=t.at.x&&e.x>=t.at.x-(t.style==='bolt tower'?175:t.style==='barbican'?55:110))
+  if(!target)continue
+  let x=t.at.x-6,y=t.at.y-28
+  let flight=Math.max(4,Math.ceil(Math.abs(target.x-x)/4))
+  raid.bolts.push({x,y,target,flight})
+  if(t.style==='hill fort'){
+   let other=raid.enemies.find(e=>e!==target&&e.hp>0&&Math.abs(e.x-t.at.x)<110)
+   if(other)raid.bolts.push({x:x+8,y,target:other,flight})
+  }
+  t.cd=clock+(t.style==='bolt tower'?18:32)
+ }
+ raid.bolts=raid.bolts.filter(b=>{
+  let e=b.target
+  if(e.hp<=0)return false
+  b.x+=(e.x-b.x)/b.flight;b.y+=(feet(e)-4-b.y)/b.flight
+  if(--b.flight>0)return true
+  e.hp-=raid.siege?5:8;e.hit=clock+5;e.push=-1.2;e.vz=1
+  return false
+ })
+}
+// Soft separation only while fighting. No hard collision walls or changes to walking routes.
+function spreadFighters(guards){
+ let bodies=guards.filter(w=>w.duty.hp>0).map(w=>w.duty.body)
+ bodies.push(...raid.enemies.filter(e=>e.hp>0))
+ bodies.sort((a,b)=>a.x-b.x)
+ for(let b of bodies)b.shove=0
+ for(let i=0;i<bodies.length;i++){
+  let a=bodies[i]
+  for(let j=i+1;j<bodies.length;j++){
+   let b=bodies[j],dx=b.x-a.x
+   if(dx>=6)break
+   let overlap=1-Math.abs(feet(a)-feet(b))/7
+   if(overlap<=0)continue
+   let force=(6-dx)*.105*overlap
+   a.shove-=force;b.shove+=force
+  }
+ }
+ for(let b of bodies)b.x+=Math.max(-.5,Math.min(.5,b.shove))
+}
+function startRaid(){
+ raids++
+ let tier=Math.min(12,Math.floor(wealth/5000))
+ let siege=tier>=5&&random()<.32
+ let count=Math.min(42,Math.ceil(workers.length*(tier<3?.30:.42))+3+tier*2+(siege?6:0))
+ let hp=fort.reduce((n,f)=>n+f.done,0)*5
+ raid={recovering:new WeakSet(),start:clock,tier,siege,bolts:[],wrecks:0,alert:false,arrows:[],hp,max:hp,lost:0,killed:0,enemies:Array.from({length:count},(_,i)=>({
+  x:X-1440-i*12,y:0,z:0,vz:0,push:0,leap:0,archer:i%4===3,hp:(i%4===3?9:12)+tier-(tier<3?3:0),cd:i%15,hit:0,swing:0
+ }))}
+ lastLedger=-1
+}
+function battleReady(w){
+ return !w.rough&&!(w.respite&&w.visit)&&Math.min(w.hunger,w.thirst,w.rest)>30
+}
+function takeRespite(w){
+ // Keep the interrupted route and crafting timer while dining or sleeping.
+ let saved={origin:w.at,path:w.path,wait:w.wait}
+ if((hungry(w)&&visitRoom(w,['Dining'],'meal'))||
+    (w.rest<=30&&visitRoom(w,['Dormitory'],'sleep'))){
+  w.respite=saved;w.wait=0
+ }
+}
+function mobilize(w){
+ // Pause at a real route node. Keep all civilian reservations and retrace
+ // the route to that node after the fight, including interrupted deliveries.
+ let arms,kit,best=Infinity
+ for(let rack of armories()){
+  let available=rack.kits.filter(k=>k.state==='stored'&&!k.upgrading)
+  let candidate=available.find(k=>k.magic)||available[0]
+  if(!candidate)continue
+  let cost=distance(w.at,rack.center)-(candidate.magic?(abyss?10000:120):0)
+  if(cost<best){best=cost;arms=rack;kit=candidate}
+ }
+ let claim=!!kit
+ if(claim){kit.state='claimed';claimed++}
+ let post=line[workers.indexOf(w)%line.length]
+ w.duty={arms,kit,origin:w.at,path:w.path,wait:w.wait,post,hp:20,cd:0,phase:claim?'arming':'charging'}
+ w.path=route(w.at,claim?arms.center:post);w.wait=0
+}
+function die(w){
+ let d=w.duty
+ fallen++;if(raid)raid.killed++
+ graves.push({x:d.body?.x??w.x,y:d.body?ground(d.body):w.y,until:clock+300})
+ if(selected===w)selected=null
+ releaseKit(d)
+ if(w.job)w.job.owner=null
+ // Release all reservations even if an alarm interrupted or replaced the visit.
+ for(let room of rooms)for(let slot of room.slots){if(slot.owner===w)slot.owner=null;if(slot.extra?.owner===w)slot.extra.owner=null}
+ w.visit=null;w.serving=false
+ let p=w.pick||w.load
+ if(p){
+  p.bay.incoming-=p.amount
+  if(!p.bay.amount&&!p.bay.incoming)p.bay.kind=null
+  p.bay=null;p.owner=null
+  if(w.load){p.at=d.origin;piles.push(p)}
+ }
+ if(w.recover)salvage.unshift(w.recover)
+ // Civilian loads were set down at the alarm. Another worker retrieves
+ // unfinished work from that node, preserving the original route and cost.
+ if(w.build||w.smithing||w.cargo){
+  let interrupted=w.respite||d
+  let task={origin:interrupted.origin,path:interrupted.path,wait:interrupted.wait,build:w.build,smithing:w.smithing,
+   cargo:w.cargo,batch:w.batch,fromWagon:w.fromWagon}
+  if(smith===w)smith=task
+  salvage.push(task)
+ }
+ workers.splice(workers.indexOf(w),1)
+ lastLedger=-1
+}
+function standDown(){
+ report=(workers.length?(raid.lost?'Raid '+raids+' / '+raid.lost+' wealth lost':'Raid '+raids+' repelled'):'Colony lost - New mountain')+' / '+raid.killed+' dead'+(raid.wrecks?' / '+raid.wrecks+' towers lost':'')
+ raid=null;nextRaid=clock+RAID_INTERVAL;lastLedger=-1
+}
+function stripGold(r,target){
+ if(target.opulent){
+  target.opulent=false;r.opulent--;wealth-=OPULENT_VALUE;raid.lost+=OPULENT_VALUE;lastLedger=-1
+  return
+ }
+ target.royal=false;r.royals--;wealth-=ROYAL_VALUE;raid.lost+=ROYAL_VALUE;lastLedger=-1
+}
+function wreck(wall,panel){
+ let value=wall?96:160,cost=wall?960:400
+ if(wall){
+  wall.done--
+  if(!wall.done)loseInlays(wall)
+  works.unshift({wall,level:wall.done,at:wall.at,cost,loadSize:96,delivered:0,item:'gate masonry'})
+ }else{
+  if(panel.royal)stripGold(panel.room,panel)
+  panel.stage=null;panel.delivered=0;works.push(panel)
+ }
+ ruined+=cost;builtStone-=cost;wealth-=value;raid.lost+=value
+ lastLedger=-1
+}
+function enoughLoot(){return workers.length?prosperity()<=0:wealth===0}
+function sack(){
+ let band=raid.enemies
+ if(!raid.breach){
+  raid.breach=true;report='Gate breached - goblins looting'
+  for(let e of band){
+   e.at=line[0];e.path=[];e.z=0;e.y=Y;e.vy=0;e.grounded=true
+  }
+ }
+ if(!raid.target){
+  let candidates=rooms.flatMap(r=>[...r.slots.filter(s=>s.royal),...(r.panels||[]).filter(p=>p.stage==='installed')])
+  let from=band[0].at
+  raid.target=candidates.sort((a,b)=>distance(from,a.at)-distance(from,b.at))[0]
+  if(!raid.target){standDown();return}
+  for(let e of band)e.path=route(e.at,raid.target.at)
+  raid.smash=40
+ }
+ let ready=false
+ for(let e of band){
+  if(!e.entered){
+   e.x+=Math.sign(line[0].x-e.x)*Math.min(1,Math.abs(line[0].x-e.x))
+   if(e.x===line[0].x)e.entered=true
+   continue
+  }
+  let guard=workers.find(w=>w.duty?.phase==='pursuing'&&Math.abs(w.x-e.x)<=8&&Math.abs(w.y-e.y)<8)
+  if(guard){
+   if(clock>=(e.nextStrike||0)){
+    e.nextStrike=clock+32;e.swing=clock+8
+    wound(guard,guard.duty.gear?3:5,0)
+   }
+   continue
+  }
+  if(!e.grounded)fall(e)
+  else if(e.path.length)walk(e)
+  else{ready=true;e.swing=clock%16<8?clock+1:0}
+ }
+ if(ready&&band.every(e=>e.entered&&e.grounded&&!e.path.length)&&--raid.smash<=0){
+  if(raid.target.royal)stripGold(rooms.find(r=>r.slots.includes(raid.target)||r.panels?.includes(raid.target)),raid.target)
+  else wreck(null,raid.target)
+  raid.target=null
+  if(enoughLoot())standDown()
+ }
+}
+function pursueRaiders(w){
+ let d=w.duty
+ d.phase='pursuing';d.brace=false
+ let target=raid.enemies.find(e=>e.entered&&e.hp>0&&Math.abs(w.x-e.x)<=8&&Math.abs(w.y-e.y)<8)
+ if(target){
+  w.dir=Math.sign(target.x-w.x)||w.dir
+  if(clock>=(d.nextStrike||0)){
+   target.hp-=d.magic?14:d.gear?6:2;target.hit=clock+8
+   d.swing=clock+8;d.nextStrike=clock+24
+  }
+  return
+ }
+ // Finish the current tread before changing direction toward a moving looter.
+ if(w.x===w.at.x&&w.y===w.at.y){
+  let lead=raid.enemies.find(e=>e.entered&&e.hp>0)
+  let goal=lead?.at||line[0]
+  if(!w.path.length||clock>=(d.repath||0)){
+   w.path=route(w.at,goal);d.repath=clock+24
+  }
+ }
+ if(w.path.length)travel(w)
+}
+function dutyStep(w){
+ let d=w.duty
+ if((!raid||raid.breach)&&d.body){
+  moveBody(d.body,w.x,1.3,false)
+  if(Math.abs(d.body.x-w.x)>1||d.body.z>0)return
+  d.body=null
+ }
+ if(raid?.breach&&['charging','guard','pursuing'].includes(d.phase)){
+  pursueRaiders(w);return
+ }
+ if(w.path.length){
+  if(ride(w))return
+  // Finish the current four-pixel segment even when the alarm ends.
+  for(let i=0;i<2&&w.path.length&&w.grounded;i++){
+   walk(w)
+   if(!raid&&w.x===w.at.x&&w.y===w.at.y&&d.phase!=='returning'&&d.phase!=='return kit')break
+  }
+  if(w.x!==w.at.x||w.y!==w.at.y||!w.grounded)return
+ }
+ if(!raid&&d.phase!=='returning'&&d.phase!=='return kit'){
+  if(d.phase==='arming')releaseKit(d)
+
+  d.phase=d.gear?'return kit':'returning'
+  w.path=d.gear?route(w.at,d.arms.center):resumeRoute(w,d)
+  return
+ }
+ if(w.path.length)return
+ if(d.phase==='return kit'){
+  d.kit.state='stored';d.kit=null;sets++;if(d.magic)magicSets++;d.magic=false;d.gear=false;d.phase='returning';w.path=resumeRoute(w,d);return
+ }
+ if(d.phase==='returning'){
+  w.wait=d.wait;w.path=d.path;w.duty=null;return
+ }
+ if(d.phase==='arming'){
+  equipSet(d);d.hp+=Math.round(20*(efficiency(d.arms)-1));d.phase='charging';w.path=route(w.at,d.post);return
+ }
+ d.phase='guard'
+ if(!d.body)d.body={x:w.x,z:0,vz:0,push:0,leap:0}
+}
+const GATE=X-144, GRAVITY=.18
+function ground(b){return surface[Math.round(b.x)]}
+function feet(b){return ground(b)-b.z}
+function moveBody(b,dest,speed,jump){
+ if(jump&&!b.z&&clock>=b.leap){
+  b.vz=1.85+random()*.65;b.leap=clock+48+Math.floor(random()*50)
+ }
+ let step=Math.max(-speed,Math.min(speed,dest-b.x))
+ // Yield when the intended step would immediately undo separation.
+ if(b.shove*step<0)step/=1+Math.abs(b.shove)*12
+ b.shove=0
+ b.x+=b.push+(Math.abs(b.push)>.55?0:step*(b.z?1.3:1))
+ b.x=Math.min(X-60,Math.max(X-2100,b.x))
+ b.push*=.84
+ b.z=Math.max(0,b.z+b.vz);b.vz=b.z?b.vz-GRAVITY:0
+}
+function nearest(list,x,position){
+ let best,dist=Infinity
+ for(let v of list){
+  let d=Math.abs(position(v)-x)
+  if(d<dist){best=v;dist=d}
+ }
+ return best
+}
+function wound(w,damage,push){
+ let d=w.duty,b=d.body
+ d.hp-=Math.max(1,damage-(d.brace?2:0));d.hit=clock+7
+ if(b){b.push=push;b.vz=Math.max(b.vz,1.25)}
+ if(d.hp<=0)die(w)
+}
+function fire(e,b){
+ const t=Math.max(12,Math.ceil(Math.abs(b.x-e.x)/2.6))
+ let y=feet(e)-6
+ raid.arrows.push({x:e.x,y,vx:(b.x-e.x)/t,vy:(feet(b)-4-y)/t-.045*(t-1)})
+}
+function arrows(guards){
+ raid.arrows=raid.arrows.filter(a=>{
+  a.x+=a.vx;a.y+=a.vy;a.vy+=.09
+  if(a.x>=X-55||a.x<X-1200||a.y>=surface[Math.round(a.x)])return false
+  let w=guards.find(w=>w.duty.hp>0&&Math.abs(w.duty.body.x-a.x)<3&&Math.abs(feet(w.duty.body)-4-a.y)<4)
+  if(!w)return true
+  wound(w,w.duty.gear?2:4,Math.sign(a.vx)*1.6);return false
+ })
+}
+function attackExposed(e,targets){
+ let victim=nearest(targets.filter(w=>workers.includes(w)),e.x,w=>w.x)
+ if(!victim||Math.abs(victim.x-e.x)>36)return false
+ let direction=Math.sign(victim.x-e.x)||1
+ e.dir=direction
+ moveBody(e,victim.x-direction*4,.65,false)
+ if(e.cd>0){e.cd--;return true}
+ if(Math.abs(e.x-victim.x)>8||Math.abs(feet(e)-victim.y)>10)return true
+ e.swing=clock+8;e.cd=22
+ if(victim.duty)wound(victim,victim.duty.gear?3:6,0)
+ else{
+  victim.caveHealth=(victim.caveHealth??22)-7
+  victim.hitUntil=clock+8
+  if(victim.caveHealth<=0){
+   victim.duty={origin:victim.at,path:victim.path,wait:victim.wait}
+   die(victim)
+  }
+ }
+ return true
+}
+function battle(){
+ if(!raid){
+  if(!abyss&&!beasts.length&&clock>=nextRaid&&prosperity()>0&&!workers.some(w=>w.duty))startRaid()
+  return
+ }
+ raid.enemies=raid.enemies.filter(e=>e.hp>0)
+ if(!raid.enemies.length||enoughLoot()){standDown();return}
+ if(raid.breach){sack();return}
+ fireTowers()
+ if(!raid.alert&&raid.enemies.some(e=>e.x>=GATE-220)){
+  raid.alert=true;report=(raid.siege?'Goblin siege ':'Goblin raid ')+raids;lastLedger=-1
+ }
+ let guards=workers.filter(w=>w.duty?.phase==='guard')
+ arrows(guards)
+ spreadFighters(guards)
+ for(let [i,w] of guards.entries()){
+  let d=w.duty,b=d.body
+  if(d.hp<=0)continue
+  let e=nearest(raid.enemies.filter(e=>e.hp>0),b.x,e=>e.x)
+  if(!e)break
+  let dx=e.x-b.x,reach=Math.abs(dx),dir=Math.sign(dx)||-1
+  w.dir=dir
+  let dodge=raid.arrows.some(a=>Math.abs(a.x-b.x)<16&&a.vx*(b.x-a.x)>0)
+  let dest=reach<220?e.x-dir*(4+i%6):d.post.x
+  let phase=(clock+i*33)%240
+  d.brace=d.gear&&phase>170&&reach<30
+  if(d.brace)dest=b.x
+  if(i%3===1&&reach<20&&phase>120&&phase<165)dest=b.x-dir*14
+  if(!d.brace&&phase<15&&reach>12&&reach<40&&clock>=(d.nextCharge||0)){d.nextCharge=clock+100;b.push=dir*1.5;b.vz=Math.max(b.vz,1.5)}
+  moveBody(b,Math.max(GATE-245,dest),.68,dodge||reach<25&&reach>12&&random()<.08)
+  if(d.cd>0){d.cd--;continue}
+  if(e.hit<=clock&&Math.abs(e.x-b.x)<=10&&Math.abs(feet(e)-feet(b))<9){
+   e.hp-=d.magic?14:d.gear?6:2;e.hit=clock+8;e.push=dir*(d.gear?2.2:1.5);e.vz=1.35
+   d.swing=clock+8;d.cd=24
+  }
+ }
+ let exposedWorkers=workers.filter(w=>!w.duty?.body&&w.x<X-54&&w.y<=surface[Math.round(w.x)]+3)
+ for(let [i,e] of raid.enemies.entries()){
+  if(e.hp<=0)continue
+  if(exposedWorkers.length&&attackExposed(e,exposedWorkers))continue
+  let tower=towers.findLast(t=>t.hp>0&&e.x<=t.at.x+2)
+  if(tower){
+   let reach=e.archer?42:tower.style==='barbican'?18:8
+   moveBody(e,tower.at.x-reach,.42,false)
+   if(e.cd>0)e.cd--
+   else if(e.x>=tower.at.x-reach-3){
+    towerDamage(tower,Math.max(1,(e.archer?2:4)+Math.floor(raid.tier/3)+(raid.siege?5:0)-(tower.style==='barbican'?3:0)))
+    e.swing=clock+8;e.cd=29
+    if(enoughLoot()){standDown();return}
+   }
+   continue
+  }
+  let target=nearest(guards.filter(w=>w.duty.hp>0),e.x,w=>w.duty.body.x)
+  let b=target?.duty.body,dist=b?Math.abs(b.x-e.x):Infinity
+  let dir=b?Math.sign(b.x-e.x)||1:1
+  e.dir=dir
+  let ranged=e.archer&&dist<115
+  let goal=ranged?Math.max(GATE-116,b.x-dir*65):dist<55?b.x-dir*6:GATE-5-i%4
+  // Raiders alternate between a charge, a short exchange and a regroup.
+  let charge=(clock+i*37)%220
+  if(b&&!ranged&&charge>176&&dist<24)goal=e.x-dir*15
+  if(ranged&&dist<35)goal=Math.max(GATE-150,e.x-dir*38)
+  if(ranged&&e.cd>48)goal=e.x
+  if(!ranged&&dist<45&&dist>14&&charge<20&&clock>=(e.nextCharge||0)){e.nextCharge=clock+100;e.push=dir*1.65;e.vz=Math.max(e.vz,.9)}
+  moveBody(e,goal,ranged?.42:e.x<GATE-220?.48:.32,dist<24&&dist>10&&random()<.045)
+  if(e.cd>0){e.cd--;continue}
+  if(ranged&&dist>14){
+   fire(e,b);e.swing=clock+7;e.cd=56+Math.floor(random()*22);continue
+  }
+  if(b&&Math.abs(b.x-e.x)<=10&&Math.abs(feet(e)-feet(b))<9){
+   let protectedByWall=raid.hp>0&&b.x>=GATE-8
+   if(protectedByWall)raid.hp--
+   wound(target,(target.duty.gear?3:5)-(protectedByWall?1:0),dir*2.1)
+  }else if(e.x>=GATE-9&&dist>12){
+   if(raid.hp>0)raid.hp=Math.max(0,raid.hp-3)
+   else{sack();return}
+  }else continue
+  let intact=fort.reduce((sum,f)=>sum+f.done,0)
+  if(intact>Math.ceil(raid.hp/5)){
+   wreck([...fort].reverse().find(f=>f.done))
+   if(enoughLoot()){standDown();return}
+  }
+  e.swing=clock+8;e.cd=26
+ }
+}
+function openAbyss(at){
+ if(abyss)return
+ abyss={at,next:clock,waves:0,photoAt:clock}
+ news='The seal has broken'
+ if(raid)standDown()
+ selected=null;visit(at.x,at.y-64);follow=true
+ // The breach exposes two vertical faces. Hang a ladder below the landing.
+ let depth=inferno.roof[at.x-inferno.x+mountainRadius]
+ let foot=depth+20+(depth%2)
+ for(let x=at.x-3;x<=at.x+3;x++){
+  let end=Math.max(foot,inferno.roof[x-inferno.x+mountainRadius]+16)
+  for(let y=BEDROCK;y<end;y++){
+   hollow[y*W+x]=1;ore[y*W+x]=0
+  }
+  paint(x,BEDROCK,1,end-BEDROCK,'#531821')
+ }
+ let rung=at
+ for(let y=BEDROCK+2;y<=foot;y+=2){
+  rung=node(rung,at.x,y)
+  rung.ladder=true;rung.history=[0,0,0];rung.today=0
+  ladders.push(rung);segments.push(rung)
+  if(y%4===0)surveyFace(rung)
+  // Ordinary digging jobs along the mineral band, confined to the vault.
+  if(y===foot-16)for(let dx of [-4,4]){
+   // Follow the nearby lip only as far as the sensed deposit extends.
+   let len=0
+   for(let i=1;i<=12;i++){
+    let x=rung.x+i*dx
+    for(let y=rung.y-15;y<=rung.y+4;y++)if(ore[y*W+x]>=2){len=i;break}
+   }
+   if(len)fronts.push({tip:rung,dx,dy:0,h:10,i:0,len,owner:null,abyssMine:true,treasure:true})
+  }
+ }
+ spawnDemons()
+}
+function spawnDemons(){
+ let {at}=abyss
+ abyss.waves++
+ abyss.next=clock+Math.max(42,155-abyss.waves*5)
+ for(let i=0;i<3;i++)beasts.push({demon:true,at,x:at.x,y:at.y,grounded:true,vy:0,
+  hp:32+abyss.waves,cd:0,path:[],delay:clock+i*9})
+}
+function huntDwarf(b){
+ if(clock<b.delay||!workers.length)return
+ if(!workers.includes(b.target)||clock>=b.rethink){
+  b.target=workers.reduce((a,w)=>Math.abs(w.x-b.x)+Math.abs(w.y-b.y)<Math.abs(a.x-b.x)+Math.abs(a.y-b.y)?w:a)
+  b.rethink=clock+60;b.repath=true
+ }
+ let w=b.target
+ for(let i=0;i<3;i++){
+  if(Math.abs(w.x-b.x)<8&&Math.abs(w.y-b.y)<9){
+   if(clock>=b.cd){
+    b.cd=clock+19;b.swing=clock+7
+    w.caveHealth=(w.caveHealth??22)-(w.duty?.magic?1:w.duty?.gear?5:10)
+    w.hitUntil=clock+7
+    if(w.caveHealth<=0){
+     if(!w.duty)w.duty={origin:w.at,path:w.path,wait:w.wait}
+     die(w)
+    }
+   }
+   return
+  }
+  if(!b.grounded){fall(b);return}
+  if(b.x===b.at.x&&b.y===b.at.y&&(b.repath||!b.path.length)){
+   b.path=route(b.at,w.at);b.repath=false
+  }
+  if(!b.path.length)return
+  walk(b)
+ }
+}
+function cavernAlarm(){
+ for(let beast of beasts){
+  if(beast.hp<=0||!workers.length)continue
+  if(beast.demon){huntDwarf(beast);continue}
+  const inside=workers.filter(w=>!w.at.outside&&!w.duty?.body)
+  if(!inside.length)continue
+  if(!beast.target||!inside.includes(beast.target)||clock%100===0){
+   beast.target=inside.reduce((a,b)=>distance(beast.at,a.at)<distance(beast.at,b.at)?a:b)
+  }
+  let target=beast.target
+  if(Math.abs(target.x-beast.x)<7&&Math.abs(target.y-beast.y)<8){
+   if(clock>=beast.cd){
+    beast.cd=clock+42
+    target.caveHealth=(target.caveHealth??22)-(target.duty?.gear?2:5)
+    if(target.caveHealth<=0){
+     if(!target.duty)target.duty={origin:target.at,path:target.path,wait:target.wait}
+     die(target);beast.target=null
+    }else if(!target.duty)beast.hp-=1
+   }
+  }else if(clock%2===0){
+   if(!beast.path.length)beast.path=route(beast.at,target.at)
+   if(!beast.grounded&&!beast.climbing)fall(beast)
+   else if(beast.path.length)walk(beast)
+  }
+ }
+ beasts=beasts.filter(b=>b.hp>0)
+}
+function caveDuty(w){
+ let d=w.duty,b=d.cave
+ if(b.hp<=0){
+  if(w.path.length&&(w.x!==w.at.x||w.y!==w.at.y)){walk(w);return}
+  if(d.phase==='arming')releaseKit(d)
+  d.cave=null;d.phase=d.gear?'return kit':'returning'
+  w.path=d.gear?route(w.at,d.arms.center):resumeRoute(w,d)
+  return
+ }
+ if(w.path.length){walk(w);return}
+ if(d.phase==='arming'){
+  equipSet(d);d.phase='intercept'
+ }
+ if(Math.abs(w.x-b.x)<9&&Math.abs(w.y-b.y)<9){
+  if(clock>=d.nextHit){b.hp-=d.magic?22:d.gear?6:2;d.nextHit=clock+(d.magic?13:26);d.swing=clock+8}
+ }else{d.phase='intercept';w.path=route(w.at,b.at)}
+}
+const RAIN_END=680,ARRIVAL=RAIN_END+500
+function eruptionView(){
+ // Frame even the westernmost watchtower and leave sky above the crater.
+ zoom=Math.max(minZoom(),Math.min(v.width/3680,v.height/(H+360)))
+ cx=summit-490;cy=H/2
+}
+function advanceCycle(){
+ if(!transition){
+  selected=null;follow=false;raid=null;beasts=[];lastLedger=-1
+  let strikes=[...towers.filter(t=>t.hp),...fort.filter(t=>t.done)].map((target,i)=>{
+   let start=174+i*6
+   return {target,start,end:start+64+Math.round((summit-target.at.x)/65)}
+  })
+  transition={age:0,label:'The mountain melts',strikes}
+  $('reset').disabled=true
+  eruptionView()
+ }
+ let scene=transition
+ scene.age++;clock++
+ if(scene.age===170)scene.label='Eruption'
+ for(let hit of scene.strikes)if(scene.age===hit.end){
+  if(hit.target.watch)hit.target.hp=0
+  else hit.target.done=0
+ }
+ if(scene.age===340){
+  cycle++;init()
+  transition=scene;scene.label='A new mountain rises'
+  eruptionView()
+ }
+ if(scene.age===410)scene.label='The lava cools'
+ if(scene.age===485)scene.label='Rain over the foothills'
+ if(scene.age<RAIN_END)return
+ if(scene.age===RAIN_END)scene.label='A new caravan arrives'
+ let progress=(scene.age-RAIN_END)/(ARRIVAL-RAIN_END)
+ let travel=Math.round((wagon.at.x-1280)*(1-progress))
+ wagon.travelX=wagon.at.x-travel
+ wagon.travelY=surface[wagon.travelX]
+
+ for(let [i,w] of workers.entries()){
+  w.x=Math.round(X-travel-(40+i*9)*(1-progress))
+  w.y=w.x<X-54?surface[w.x]:Y
+  w.grounded=true
+ }
+ if(progress===1){
+  delete wagon.travelX;delete wagon.travelY
+  transition=null;clock=0;lastLedger=-1;$('reset').disabled=false
+ }
+}
+function tick(){
+ if(transition||!workers.length){advanceCycle();return}
+ clock++
+ commerceTick()
+ if(abyss&&clock>=abyss.next)spawnDemons()
+ if(graves.length&&graves[0].until<=clock)graves.shift()
+ if(clock%DAY===0)dawn()
+ if(clock%250===0)quarryDemand()
+ battle()
+ cavernAlarm()
+ for(let w of [...workers]){
+  if(!workers.includes(w))continue
+  for(let key of ['hunger','thirst'])w[key]=Math.max(0,w[key]-70/DAY)
+  if(clock%100===0&&w.caveHealth<22&&!beasts.length&&!raid)w.caveHealth++
+  if(!w.rough)w.rest=Math.max(0,w.rest-70/DAY)
+  if(!w.grounded||(!w.climbing&&!w.at.ladder&&!w.at.cavern&&!w.at.outside&&!supported(w.x,w.y))){fall(w);continue}
+  let atNode=w.x===w.at.x&&w.y===w.at.y
+  if(raid?.alert&&!w.duty&&!battleReady(w))raid.recovering.add(w)
+  if((raid?.alert||beasts.length)&&atNode&&!w.duty&&!w.rough&&!w.visit&&!w.respite&&!battleReady(w))takeRespite(w)
+  if(beasts.length&&!w.duty&&battleReady(w)&&atNode&&workers.filter(d=>d.duty?.cave).length<4){
+   mobilize(w);let d=w.duty;d.cave=beasts[0];d.nextHit=0
+   if(d.phase!=='arming'){d.phase='intercept';w.path=route(w.at,d.cave.at)}
+  }
+  if(w.duty?.cave){caveDuty(w);continue}
+  if(raid?.alert&&!w.duty&&battleReady(w)&&atNode){
+   // Late reinforcements keep checking for unclaimed gear until the all-clear.
+   if(!raid.recovering.has(w)||(armories().some(r=>r.kits.some(k=>k.state==='stored'&&!k.upgrading))))mobilize(w)
+  }
+  if(w.duty){dutyStep(w);continue}
+  if(exhausted(w))continue
+  if(!w.serving&&clock%3===0&&Math.min(w.hunger,w.thirst,w.rest)<=10)continue
+  if(w.wait>0){w.wait--;continue}
+  if(atNode&&!w.respite&&(w.pick||w.build?.trade||w.visit?.activity==='work'||(w.path.length&&clock%7===0&&w.job)))checkAssignment(w)
+  if(w.path.length){
+   travel(w)
+  }else if(w.respite){
+   let saved=w.respite
+   if(w.visit){
+    useRoom(w)
+    if(!w.visit)w.path=resumeRouteAfterRest(w,saved)
+   }else{
+    w.path=saved.path;w.wait=saved.wait;w.respite=null
+   }
+  }else if(w.recover){
+   let task=w.recover;w.recover=null
+   if(smith===task)smith=w
+   w.build=task.build;w.smithing=task.smithing;w.cargo=task.cargo
+   w.batch=task.batch;w.fromWagon=task.fromWagon;w.wait=task.wait;w.path=task.path
+  }else if(w.smithing)smithStep(w)
+  else if(w.build)buildStep(w)
+  else if(w.fetch){
+   w.cargo=w.fetch;w.batch=6;w.fetch=null;w.fromWagon=true;wagon[w.cargo]-=6;w.wait=12
+  }else if(w.visit)useRoom(w)
+  else if(w.load){
+   let {bay,amount}=w.load
+   bay.incoming-=amount;bay.amount+=amount;if(!w.load.returned)stored+=amount;w.load=null
+  }else if(w.pick){
+   w.load=w.pick;w.pick=null;piles.splice(piles.indexOf(w.load),1);w.path=route(w.at,w.load.bay.at)
+  }else if(w.job){
+   // Keep the heading until a break is actually booked. Otherwise all tired
+   // miners can abandon the unfinished dormitory on the very same step.
+   if(!w.job.left){
+    let limit=30+w.at.depth*.065
+    if(hungry(w,limit)&&visitRoom(w,['Dining'],'meal',limit))w.visit.limit=limit
+    else if(w.rest<=limit)visitRoom(w,['Dormitory'],'sleep')
+    if(w.visit||piles.length>=30&&!opensStorage(w.job)){w.job.owner=null;w.job=null;continue}
+   }
+   if(w.job.kind)mineFace(w,w.job)
+   else dig(w,w.job)
+  }
+  else order(w)
+ }
+ if(abyss&&workers.length&&clock>=abyss.photoAt){
+  abyss.photoAt+=DAY/24
+  captureFortress()
+ }
+}
+// The road is built outward from the portal, one four-pixel tread at a time.
+let coastRoad,market,magicSets
+const prices={stone:1,copper:10,gold:100,gem:600}
+function resetCommerce(){
+ coastRoad={nodes:[],tip:null,job:null,ready:false}
+ market={next:Infinity,visits:0,ship:null,credit:0,imports:{food:0,ale:0},servings:{food:[],ale:[]},sold:0}
+ magicSets=0
+}
+function roadWork(w){
+ let road=coastRoad
+ if(!depot||road.ready||road.job||raid?.alert||abyss)return false
+ if(!road.tip){
+  road.tip=depot.at
+  road.nodes.push(road.tip)
+ }
+ if(prepareTrip(w,road.tip,false))return true
+ road.job=w.build={road:true,stage:'cutting',item:'coastal road'}
+ w.path=route(w.at,road.tip)
+ return true
+}
+function cutRoad(w){
+ let road=coastRoad,p=road.tip,x=p.x+4
+ let remaining=Math.max(0,Math.ceil((shore-x)/4))
+ let goal=x<=eastX+52?eastY:Math.min(sea-2,surface[x])
+ let y=Math.max(p.y-2,Math.min(p.y+2,goal))
+ y=Math.max(sea-2-2*remaining,Math.min(sea-2+2*remaining,y))
+ let n=node(p,x,y)
+ n.outside=true
+ for(let u=x-2;u<x+2;u++){
+  let old=surface[u]
+  if(y>old)paint(u,old,1,y-old,'#849fac')
+  if(y<old)paint(u,y,1,old-y,'#665343')
+  surface[u]=y
+  for(let j=y-12;j<y;j++){hollow[j*W+u]=1;ore[j*W+u]=0}
+  if(u>eastX+54&&old>y+3)paint(u,y+1,1,old-y,u%4?'#61504a':'#a48158')
+ }
+ buildFloor(n,y!==p.y)
+ road.nodes.push(n);road.tip=n
+ w.path=[n];w.wait=6+Math.abs(y-p.y)*2
+ if(x>=shore||w.rest<26||w.hunger<26||w.thirst<26){
+  road.ready=x>=shore
+  road.job=w.build=null
+  if(road.ready)news='The coastal road reaches the sea'
+ }
+}
+function importsFor(s){
+ let list=[]
+ if(s.elf){
+  for(let arm of armories())for(let kit of arm.kits){
+   if(list.length+s.special>=s.specialStock)break
+   if(!kit.magic&&!kit.upgrading&&kit.state==='stored')
+    list.push({item:'star inlay',at:arm.center,price:600,kit})
+  }
+ }else if(!s.elf){
+  for(let r of rooms)if(r.type==='Tavern')for(let slot of r.slots){
+   if(!slot.instrument&&!slot.ordered&&list.length<s.specialStock-s.special)
+    list.push({item:'lute',slot,at:slot.at,price:600})
+  }
+ }
+ let pantry=facility('Pantry')
+ if(pantry)for(let item of ['food','ale']){
+  let need=pantrySpace(item==='food'?'Farm':'Brewery')
+  if(need>0)list.push({item,amount:need,price:need*10,at:pantry.center})
+ }
+ return list
+}
+function commerceTick(){
+ if(!coastRoad.ready||depot?.stage!=='installed')return
+ if(market.next===Infinity)market.next=clock+3*DAY
+ if(clock>=market.next){
+  market.next+=3*DAY
+  let elf=market.visits++%2===0
+  market.ship={elf,name:elf?'Elves':'Humans',start:clock,specialStock:random()<.5?1:2,special:0,food:0,ale:0,pending:0,haulers:0}
+ }
+ let s=market.ship
+ if(!s)return
+ let age=clock-s.start
+ let run=shore-(eastX+64),dock=900,arrival=dock+120+run,leave=arrival+2*DAY
+ s.depart=s.start+leave+run+120
+ s.open=age>=arrival&&age<leave
+ s.atSea=age<dock||age>=leave+run+120
+ s.x=shore+30+Math.max(0,dock-age,age-leave-run-120)*1.12
+ s.wagon=shore-Math.max(0,Math.min(run,age-dock-120,run+leave-age))
+ if(age===arrival)news=s.name+' have opened their market'
+ if(age>=leave+run+120+dock){market.ship=null;if(follow==='trade')follow=false}
+}
+function barter(w){
+ let s=market.ship
+ if(!s?.open||raid?.alert||abyss||s.haulers>=6)return false
+ let offers=importsFor(s)
+ if(!offers.length)return false
+ // Unlimited provisions, with up to twelve portions per porter.
+ let buy=offers.find(o=>o.price<=market.credit||o.amount&&market.credit>=10)
+ if(buy?.amount){
+  buy.amount=Math.min(buy.amount,12,Math.floor(market.credit/10))
+  buy.price=buy.amount*10
+ }
+ if(buy){
+  if(prepareTrip(w,depot.at,true,buy.at))return true
+  market.credit-=buy.price
+  if(buy.amount){s[buy.item]+=buy.amount;market.imports[buy.item]+=buy.amount}
+  else{s.special++;if(buy.slot)buy.slot.ordered=true;if(buy.kit)buy.kit.upgrading=true}
+  w.build={...buy,trade:true,ship:s,stage:'collect purchase'}
+  w.path=route(w.at,depot.at)
+  return true
+ }
+ let balance=offers.reduce((a,o)=>a+o.price,0)-s.pending-market.credit
+ if(balance<=0)return false
+ let totals={stone:0,copper:0,gold:0,gem:0}
+ for(let b of stacks)if(b.kind)totals[b.kind]+=b.amount-b.outgoing
+ let kind=Object.keys(prices).sort((a,b)=>totals[b]-totals[a])[0]
+ if(!totals[kind])return false
+ let source=stacks.filter(b=>b.kind===kind&&b.amount>b.outgoing)
+  .sort((a,b)=>(b.amount-b.outgoing)-(a.amount-a.outgoing))[0]
+ if(prepareTrip(w,source.at,true,depot.at))return true
+ let amount=Math.min(source.amount-source.outgoing,200,Math.ceil(balance/prices[kind]))
+ let value=amount*prices[kind]
+ source.outgoing+=amount;s.pending+=value;s.haulers++
+ if(kind==='stone')reserved+=amount
+ w.build={trade:true,ship:s,stage:'fetch export',source,item:kind,amount,value}
+ w.path=route(w.at,source.at)
+ return true
+}
+function tradeStep(w,o){
+ let s=o.ship,b=o.source
+ if(o.stage==='fetch export'){
+  b.outgoing-=o.amount
+  if(o.item==='stone')reserved-=o.amount
+  if(!s.open){s.pending-=o.value;s.haulers--;w.build=null;return}
+  b.amount-=o.amount
+  if(!b.amount&&!b.incoming)b.kind=null
+  o.stage='export';w.path=route(w.at,depot.at);return
+ }
+ if(o.stage==='export'){
+  s.pending-=o.value;s.haulers--
+  if(s.open){market.credit+=o.value;market.sold+=o.value;market.lastSale=o.amount+' '+o.item}
+  else piles.push({at:w.at,kind:o.item,amount:o.amount})
+ }else if(o.stage==='collect purchase'){
+  // Paid orders remain at the depot if a raid delays the porter.
+  o.stage='import';w.path=route(w.at,o.at);return
+ }else if(o.slot){
+  o.slot.instrument=true;o.slot.ordered=false
+ }else if(o.kit){
+  o.kit.upgrading=false;o.kit.magic=true;magicSets++
+ }else{
+  market.imports[o.item]-=o.amount
+  market.servings[o.item].push(...Array(o.amount).fill(s.elf))
+  if(o.item==='food')food+=o.amount
+  else ale+=o.amount
+ }
+ w.build=null
+}
+function equipSet(d){
+ claimed--;sets--;d.gear=true;d.kit.state='equipped'
+ if(d.kit.magic){magicSets--;d.magic=true;d.hp+=24}
+}
+function drawWagon(draw){
+ if((transition&&transition.age<RAIN_END)||!wagon.Farm&&!wagon.Brewery)return
+ let x=(wagon.travelX??wagon.at.x)-14,y=wagon.travelY??Y
+ draw(x+26,y-5,14,2,'#996444')
+ for(let i=0;i<2;i++){
+  let n=Math.ceil((i?wagon.Brewery:wagon.Farm)/12)
+  for(let j=0;j<n;j++){
+   let u=x+2+13*i+j%2*6,v=y-10-4*Math.floor(j/2)
+   draw(u,v,5,4,i?'#af5b26':'#d7a75a')
+   draw(u,v,5,1,i?'#f4c064':'#ffe69b')
+   draw(u+1,v+1,2,2,i?'#754234':'#859343')
+  }
+ }
+ draw(x,y-9,28,5,'#643b2a');draw(x,y-9,28,2,'#d6934e')
+ for(let u of [x+1,x+13,x+25])draw(u,y-11,2,7,'#905532')
+ for(let u of [x+5,x+22]){
+  draw(u-3,y-6,7,5,'#33292b');draw(u-2,y-7,5,7,'#33292b')
+  draw(u-2,y-5,5,3,'#ac7841');draw(u-1,y-6,3,5,'#ac7841')
+  draw(u,y-4,1,1,'#ffdf8e')
+ }
+}
+// The carried and stored sprites use the same eight-pixel silhouettes.
+function piece(item,x,y){
+ const p=(u,v,a,b,c)=>box(g,x+u-4,y+v,a,b,c)
+ if(item==='anvil'){
+  p(0,-5,8,2,'#abbac7');p(2,-3,4,2,'#687080');p(1,-1,6,1,'#b5c1cc')
+ }else if(item==='kits'){
+  p(1,-4,6,4,'#708fa5');p(2,-5,4,2,'#c6dce3');p(3,-3,2,3,'#f9c581')
+ }else if(item==='stone'){
+  p(0,-3,8,3,'#716779');p(1,-5,6,4,'#aba19b');p(2,-5,4,1,'#eadfc9')
+ }else if(item==='kiln'){
+  p(1,-4,6,4,'#b36136');p(2,-5,4,2,'#ffb35a');p(3,-2,2,2,'#462b32')
+ }else if(item==='bed'){
+  p(0,-2,8,2,'#9b623e');p(0,-4,3,2,'#fff2cb');p(3,-4,5,2,'#79b5db')
+ }else if(item==='table'){
+  p(0,-4,8,2,'#ecac65');p(1,-2,1,2,'#a86641');p(6,-2,1,2,'#a86641')
+ }else if(item==='planter'){
+  p(0,-3,8,3,'#a66a3e');p(1,-4,6,2,'#78ac55')
+ }else{
+  p(0,-5,1,5,'#b77444');p(7,-5,1,5,'#b77444')
+  for(let i of [-5,-3,-1])p(0,i,8,1,'#e4aa65')
+ }
+}
+function battlements(b,x,top,base,width,level){
+ let left=x-width/2,right=left+width-1
+ if(level===0)return
+ let trim=level>=3?'#e1af54':level===2?'#a39993':'#926745'
+ for(let side of [left,right-2]){
+  b(side,top,3,base-top,'#484252')
+  b(side+1,top,1,base-top,level===1?'#81563c':'#867b80')
+  b(side-1,base-3,5,3,'#5c5260')
+  b(side-1,top+2,5,1,trim)
+ }
+ b(left-1,top,width+2,2,trim)
+ if(level<2)return
+ for(let u=left;u<right;u+=6){
+  b(u,top-4,4,4,'#706876');b(u,top-4,4,1,trim)
+ }
+ if(base-top>=14){
+  for(let i=0;i<4;i++){
+   b(x-2-i,top+3+i,2,2,trim);b(x+1+i,top+3+i,2,2,trim)
+  }
+ }
+ if(level<3)return
+ let length=Math.min(13,base-top-2)
+ b(x-3,top+1,7,length,'#782f4e')
+ b(x-2,top+length+1,5,1,trim)
+ for(let j=-2;j<=2;j++){
+  let reach=2-Math.abs(j)
+  b(x-reach,top+5+j,reach*2+1,1,trim)
+ }
+ if(level===4){
+  b(x-1,top+4,3,3,'#2ca5be');b(x,top+5,1,1,'#baffff')
+  for(let u of [left+1,right-1]){
+   b(u-1,top-6,3,3,'#763a68');b(u,top-7,1,4,'#ff8ec6')
+   b(u,top-6,1,1,'#fff4dc')
+  }
+ }
+}
+function showBite(b,x,y,dir,item,origin,phase){
+ let lift=Math.round(3*Math.sin(Math.PI*phase*2)**2)
+ let u=x+dir*(6-lift),h=y-3-lift
+ b(Math.min(x,u),h+1,Math.abs(u-x)+1,2,'#ecac76')
+ if(item==='food'){
+  let elf=origin==='elf'
+  b(u-2,h-2,5,3,elf?'#61a857':origin==='human'?'#cf792e':'#904137')
+  b(u-1,h-3,3,2,elf?'#ffeb91':origin==='human'?'#ffcc74':'#e6aa80')
+  if(elf)b(u,h-4,1,2,'#fc5068')
+  if(lift===3)b(u+dir*2,h+3,1,1,'#ffda8c')
+ }else if(origin==='elf'){
+  // A long-necked green glass bottle, tilted toward the mouth.
+  let v=u+dir*2
+  b(v-1,h-3,3,5,'#147865');b(v,h-2,1,3,'#87ffda')
+  b(u,h-1,1,2,'#8affe8');b(Math.min(v,u),h,3,1,'#46bfb9')
+  b(v-1,h-1,3,1,'#ffd979')
+ }else{
+  let foam=origin==='human'
+  b(u-2,h-2,4,4,foam?'#db8426':'#875337')
+  b(u-1,h-2,1,3,foam?'#ffe194':'#ba8955')
+  b(u+dir*2,h-1,1,2,'#dfb777')
+  if(foam){b(u-2,h-3,5,2,'#fff0d0');b(u-1,h-4,2,1,'#fff')}
+ }
+}
+function wares(b,x,y,item,elf){
+ if(item==='lute'){
+  b(x-2,y-4,5,4,'#a35b23');b(x-1,y-5,3,5,'#ffc563');b(x,y-3,1,2,'#522839')
+  for(let j=0;j<5;j++)b(x+1+(j>>1),y-5-j,2,1,'#efb15a')
+  b(x+2,y-10,4,2,'#915139')
+ }else if(item==='star inlay'){
+  b(x-3,y-2,7,2,'#a57237');b(x-1,y-7,3,6,'#168b92')
+  b(x-3,y-5,7,2,'#47e9cd');b(x,y-7,1,6,'#fff2a9');b(x-1,y-5,3,2,'#e9fff9')
+ }else if(item==='food'){
+  if(elf){
+   // Leaf-wrapped cakes with red winter berries.
+   b(x-4,y-2,9,2,'#318854');b(x-3,y-4,7,3,'#96cf69')
+   b(x-2,y-4,5,2,'#fff6a6');b(x-1,y-6,2,2,'#fa5266');b(x+2,y-5,2,1,'#f37482')
+  }else{
+   b(x-4,y-3,9,3,'#bc6029');b(x-3,y-5,7,3,'#efa147')
+   for(let j=-2;j<3;j+=2)b(x+j,y-5,1,2,'#ffe3a0')
+  }
+ }else if(item==='ale'){
+  if(elf){
+   b(x-1,y-8,3,5,'#55cfd6');b(x-2,y-5,5,5,'#146c83');b(x-1,y-4,3,3,'#62ffdf')
+   b(x-1,y-9,3,1,'#ffce76');b(x-1,y-6,1,3,'#fff')
+  }else{
+   b(x-3,y-6,6,6,'#984723');b(x+2,y-5,3,4,'#ffc368');b(x-2,y-5,3,4,'#e7851d')
+   b(x-3,y-7,6,2,'#ffefc8');b(x-2,y-8,3,1,'#fff')
+  }
+ }else if(shades[item]){
+  b(x-4,y-4,8,4,shades[item][0]);b(x-3,y-5,6,4,shades[item][1]);b(x-2,y-5,3,1,shades[item][2])
+ }
+}
+function merchantView(b){
+ if(!depot||cx+v.width/zoom/2<eastX-10)return
+ let road=coastRoad,s=market.ship
+ for(let n of road.nodes){
+  if(n===depot.at||Math.abs(n.x-cx)>v.width/zoom/2+8)continue
+  let step=n.y!==n.parent.y
+  b(n.x-2,n.y-1,4,3,step?'#6c4941':'#775943')
+  b(n.x-2,n.y-1,4,1,step?'#ffe098':'#d0ad7a')
+  if(n.x%80===0){b(n.x,n.y-8,2,8,'#624235');b(n.x-2,n.y-8,6,2,'#e1b771')}
+ }
+ if(!road.ready)return
+ for(let i=0;i<32;i+=6)b(shore+i,sea-3,2,9,'#624238')
+ b(shore-3,sea-4,36,3,'#d7a469')
+ if(!s)return
+ let x=Math.round(s.x),y=sea+Math.round(Math.sin(animationTick()*.075)*1.4)
+ let trim=s.elf?'#48cfb0':'#dd653b',sail=s.elf?'#a1e4d8':'#f8db99'
+ for(let j=0;j<8;j++)b(x-30+j*2,y-8+j,60-3*j,1,j===2?trim:j%2?'#613934':'#985736')
+ b(x-28,y-10,56,2,'#ebb35d');b(x+13,y-17,13,7,'#754236')
+ for(let j of [15,20])b(x+j,y-15,3,3,'#ffdf75')
+ b(x,y-54,2,45,'#573937');b(x-20,y-44,40,2,'#83583a')
+ for(let j=0;j<27;j++){
+  let bow=Math.round(4*Math.sin(j*.116))
+  b(x-17-bow,y-42+j,34+bow,1,sail)
+  b(x-2-bow-Math.floor((13-Math.abs(j-13))*.52),y-42+j,2+Math.floor((13-Math.abs(j-13))*.98),1,trim)
+ }
+ for(let j=0;j<13;j++)b(x+2+j,y-54+Math.sin(animationTick()*.1+j*.5),1,6-(j>>2),trim)
+ if(s.atSea)return
+ let unloading=Math.min(1,(clock-s.start-900)/120,(s.depart-clock)/120)
+ let u=Math.round(s.wagon+24*(1-unloading)),h=(u>=shore?sea-4:surface[u]-1)-Math.round((1-unloading)*9)
+ b(u-13,h-10,26,6,'#94532d');b(u-13,h-10,26,2,'#e5b973')
+ for(let j of [-9,9]){
+  b(u+j-3,h-6,7,6,'#32252a');b(u+j-2,h-5,5,4,'#da9a57');b(u+j,h-4,1,2,'#523735')
+ }
+ b(u-12,h-19,24,3,trim);b(u-10,h-21,20,2,sail)
+ for(let j of [-12,10])b(u+j,h-17,2,8,'#915c37')
+ if(s.special<s.specialStock)wares(b,u,h-10,s.elf?'star inlay':'lute',s.elf)
+ wares(b,u-7,h-10,'food',s.elf)
+ wares(b,u+7,h-10,'ale',s.elf)
+ for(let i=0;i<4;i++){
+  let a=u+[-24,-16,17,25][i]+(s.open?Math.round(Math.sin(animationTick()*.018+i)*4):0)
+  let z=a>=shore?sea-4:surface[a]-1
+  if(a>shore+32)z=sea-10
+  b(a-2,z-3,2,3,'#483541');b(a+1,z-3,2,(animationTick()>>3)%2&&!s.open?2:3,'#483541')
+  b(a-3,z-7,6,5,i%2?trim:sail);b(a-2,z-11,5,4,'#f7bc83')
+  b(a-2,z-10,1,1,'#251932');b(a-2,z-12,5,2,s.elf?'#fde897':'#673628')
+  if(s.elf){b(a+2,z-11,2,6,'#ffdf84');b(a+3,z-11,3,1,'#ffbf83')}
+  else{b(a-4,z-12,8,2,trim);b(a-2,z-14,5,2,'#843e29')}
+ }
+}
+function emote(b,w,i,x,y){
+ if((animationTick()+i*139)%460>=76||w.duty||carrying(w)||w.serving)return
+ let low=Math.min(w.rest,w.hunger,w.thirst),happy=mood(w)>=HAPPY
+ let icon=low<30?(low===w.rest?'zzz':low===w.thirst?'drop':'loaf'):happy?'heart':mood(w)<43?'sad':'smile'
+ y-=16+Math.floor((animationTick()+i*139)%460/25)
+ b(x-4,y-5,9,7,'#201c2ce0');b(x-1,y+2,2,2,'#201c2c')
+ if(icon==='heart'){
+  b(x-3,y-4,2,2,'#ff8093');b(x+1,y-4,2,2,'#ff8093')
+  for(let j=0;j<3;j++)b(x-3+j,y-2+j,6-j*2,1,'#fc5275')
+ }else if(icon==='drop'){
+  for(let j=0;j<3;j++)b(x-j,y-4+j,1+j*2,1,'#6edaff')
+  b(x-2,y-1,5,2,'#6edaff')
+ }else if(icon==='loaf')wares(b,x,y+1,'food',false)
+ else if(icon==='zzz'){b(x-2,y-4,5,1,'#b4cfff');b(x-2,y,5,1,'#b4cfff');for(let j=1;j<4;j++)b(x+2-j,y-4+j,1,1,'#b4cfff')}
+ else{
+  let c=icon==='sad'?'#fa896a':'#ffdf77'
+  for(let j of [-2,2]){b(x+j,y-4,1,2,c);b(x+j,y-(icon==='sad'?0:1),1,1,c)}
+  b(x-1,y-(icon==='sad'?1:0),3,1,c)
+ }
+}
+function drawDepot(b){
+ if(!depot)return
+ let x=eastX,y=eastY
+ b(x-5,y-14,7,14,'#24212d')
+ for(let dx of [-6,1])b(x+dx,y-15,2,15,'#786d67')
+ b(x-7,y-16,11,3,'#a2947b')
+ b(x+3,y-2,45,2,'#6b4e3c')
+ if(depot.stage!=='installed'){
+  for(let i=0;i<depot.delivered/96;i++)b(x+8+i*5,y-5,4,3,'#938490')
+  return
+ }
+ for(let dx of [8,24,40])b(x+dx,y-17,2,16,'#926544')
+ for(let i=0;i<10;i++){
+  b(x+5+i*4,y-18,4,5,i%2?'#a14539':'#cdad74')
+  b(x+5+i*4,y-13,3,2,i%2?'#833933':'#aa895d')
+ }
+ for(let i=0;i<4;i++)b(x+6+3*i,y-19-i,38-6*i,1,'#503f46')
+ for(let dx of [11,18,31]){
+  b(x+dx,y-8,6,6,'#985d39');b(x+dx,y-8,6,1,'#d69e63')
+  b(x+dx+3,y-8,1,6,'#5d4235')
+ }
+ b(x+23,y-24,5,5,'#c59045');b(x+24,y-23,3,3,'#513b40')
+}
+function drawFrontier(b){
+ for(let t of towers){
+  let x=t.at.x,y=t.at.y
+  if(!t.hp&&!t.ever&&!t.job)continue
+  if(!t.hp){
+   for(let i=0;i<7;i++)b(x-10+i*3,y-2-i%3,4,4,i%2?'#716978':'#998b82')
+   continue
+  }
+  let flash=t.hit>clock,level=defenseLevel(t)
+  for(let j=0;j<6;j++){
+   b(x-7,y-4-j*4,14,4,'#494554')
+   for(let i=0;i<3;i++)b(x-7+i*5,y-4-j*4,4,3,flash?'#de8058':(j+i)%2?'#938b8c':'#807980')
+  }
+  b(x-10,y-27,20,4,'#514758');b(x-10,y-27,20,1,level>=3?'#e0b472':'#716575')
+  b(x-2,y-18,4,8,'#322c39');b(x-1,y-17,2,5,'#ffb855')
+  b(x-3,y-31,6,4,'#b17c46');b(x-12,y-31,13,2,'#493d40')
+  b(x-9,y-34,2,8,'#ca995a');b(x-12,y-32,3,1,'#ffe19b')
+  if(level>=2){b(x+6,y-41,1,15,'#574438');b(x+7,y-41,9,5,level>=3?'#ae3c38':'#54526b')}
+  if(t.style==='barbican'){
+   b(x-18,y-23,8,23,'#787781');b(x+9,y-23,8,23,'#777782')
+   b(x-18,y-21,35,5,'#918a84');b(x-9,y-15,18,15,'#312c39')
+   for(let i=-8;i<9;i+=4)b(x+i,y-16,1,15,'#b0a494')
+  }else if(t.style==='hill fort'){
+   for(let i of [-20,7]){b(x+i,y-15,13,15,'#786c70');b(x+i,y-15,13,2,'#c2aa8b')
+    for(let j=0;j<12;j+=4)b(x+i+j,y-18,3,4,'#938787')
+    b(x+i+5,y-10,2,4,'#342d36')}
+  }
+  battlements(b,x,y-26,y,14,level)
+  if(t.style==='hill fort')for(let dx of [-14,14])battlements(b,x+dx,y-15,y,12,level)
+  if(t.style==='barbican')for(let dx of [-14,13])battlements(b,x+dx,y-23,y,8,level)
+  if(t.hp<70){b(x+3,y-22,2,7,'#373240');b(x+1,y-16,2,6,'#373240')}
+  b(x-11,y-46,22,2,'#49303a');b(x-11,y-46,Math.ceil(22*t.hp/100),2,t.hp>40?'#a7d672':'#f78659')
+ }
+ if(raid)for(let bolt of raid.bolts)b(bolt.x-3,bolt.y,6,1,'#ffe59c')
+}
+function drawFort(b){
+ for(let wall of fort){
+  let {tower,done,levels}=wall
+  if(!done)continue
+  let x=wall.at.x-8,top=Y-done*4
+  for(let j=0;j<done;j++){
+   let y=Y-j*4-4
+   b(x,y,16,4,'#414152')
+   for(let i=j%2?-4:0;i<16;i+=8){
+    let a=Math.max(0,i),len=Math.min(16,i+8)-a-1
+    b(x+a,y,len,3,tower?'#83818a':'#656272')
+    b(x+a,y,len,1,tower?'#aca6a2':'#89828a')
+   }
+  }
+  if(tower){
+   b(x+14,top,2,Y-top,'#504c59')
+   if(done>=5){b(x+6,Y-19,3,8,'#373242');b(x+7,Y-18,1,5,'#ffc767')}
+  }
+  let level=defenseLevel(wall)
+  battlements(b,x+8,top,Y,16,level)
+  if(done===levels){
+   if(tower){
+    b(x+7,top-21,1,20,'#563e36')
+    for(let i=0;i<12;i++)b(x+8+i,top-20+Math.sin(i*.44-animationTick()*.07),1,8-Math.floor(i/2),level>=3?'#b14334':'#565169')
+    if(level>=3)b(x+10,top-18,3,3,'#ffce66')
+   }
+  }
+ }
+}
+function wallPanel(p,y,b){
+ let x=p.x,width=p.width,c=x+Math.floor(width/2)
+ let accent=({Dormitory:'#7294b9',Dining:'#c17459',Farm:'#82a769',Brewery:'#ca884c',Workshop:'#b5705a'})[p.room.type]||'#9882ac'
+ b(x,y-17,width,17,'#292936')
+ for(let j=0;j<4;j++)for(let i=1;i+2<width;i+=4)
+  b(x+i,y-16+j*4,3,3,(i+j)%3?'#383543':'#423a46')
+ b(x,y-17,2,17,'#645661');b(x,y-17,width,1,'#a38457')
+ b(x+1,y-16,3,2,'#796454');b(x+width-2,y-16,2,2,'#796454')
+ if(!p.royal)return
+ b(x,y-17,width,1,'#f5d378')
+ b(x,y-16,1,16,'#bc8440');b(x+width-1,y-16,1,16,'#886132')
+ b(c-3,y-16,7,3,accent);b(c-1,y-15,3,1,'#f9ce7d')
+ b(c,y-16,1,3,'#fff5b2')
+}
+const finishes=['Rough-hewn','Reinforced','Carved','Royal','Opulent']
+function finishLevel(room){
+ let finished=room.panels.filter(p=>p.stage==='installed').length
+ if(!finished)return 0
+ if(finished<room.panels.length)return 1
+ if(!room.panels.some(p=>p.royal))return 2
+ return room.opulent?4:3
+}
+function architecture(room,block){
+ let y=room.center.y,roof=room.roof,nodes=room.nodes
+ let monumental=room.style==='Great hall'||room.style==='Crown vault'
+ let level=finishLevel(room)
+ if(level<2){
+  if(level===1)for(let i of [0,nodes.length-1]){
+   let x=nodes[i].x,top=y-roof[i]+1
+   block(x-1,top,2,y-top,'#644837')
+   block(x-2,top,5,2,'#8c694b')
+  }
+  return
+ }
+ let trim=level>=3?'#c19353':'#77717a'
+ // Stepped voussoirs follow the exact four-pixel cuts left by the miners.
+ for(let [i,n] of nodes.entries()){
+  let x=n.x-2,h=roof[i]
+  block(x,y-h,4,h-17,'#252432')
+  block(x,y-h,4,2,'#514951')
+  block(x,y-h+2,4,1,trim)
+  if(i&&h!==roof[i-1]){
+   let high=Math.max(h,roof[i-1])
+   block(x-1,y-high+2,1,Math.abs(h-roof[i-1])+1,trim)
+  }
+  if(h>24&&i%2===0)block(x+1,y-h+4,1,h-22,'#383443')
+ }
+ for(let i=0;i<=room.baysWide;i++){
+  let index=Math.round(i*nodes.length/room.baysWide)
+  let x=nodes[0].x-2+index*4
+  if(i===0)x+=2
+  if(i===room.baysWide)x-=3
+  let top=y-roof[Math.min(index,roof.length-1)]+2
+  // Columns flare above the panel cornice and narrow between the fixtures.
+  let crownHeight=Math.max(0,y-17-top)
+  block(x-2,top,5,crownHeight,'#393643')
+  block(x-1,top,1,y-top,'#75646a')
+  block(x,top,1,y-top,'#514a57')
+  block(x+1,top,1,crownHeight,'#514a57')
+  for(let j=0;j<3;j++){
+   block(x-4+j,top+j,9-2*j,1,j===1?trim:'#615661')
+   block(x-1,y-1-j,2,1,j===1?trim:'#524956')
+  }
+  if(level>=3&&monumental){
+   block(x-1,top+4,3,4,'#8c5735');block(x,top+3,1,6,'#f1c56f')
+  }
+ }
+ if(level>=3){
+  let mid=Math.floor(nodes.length/2),x=nodes[mid].x,top=y-roof[mid]+3
+  for(let j=-3;j<=3;j++){
+   let reach=3-Math.abs(j)
+   block(x-reach,top+4+j,2*reach+1,1,'#a27747')
+  }
+  if(level===4){
+   block(x-1,top+3,3,3,'#3296b8');block(x,top+4,1,1,'#b5ffff')
+   for(let side of [-1,1])block(x+side*4,top+4,1,2,'#ec80ad')
+  }
+ }
+}
+function furnishings(r){
+ const block=(x,y,w,h,c)=>box(g,x,y,w,h,c)
+ let y=r.center.y,left=r.nodes[0].x-2,width=r.nodes.length*4
+ for(let panel of r.panels)if(panel.stage==='installed')wallPanel(panel,y,block)
+ architecture(r,block)
+ if(r.bays){
+  for(let bay of r.bays){
+   let x=bay.at.x
+   block(x-5,y-1,10,1,'#865b3e')
+   for(let u of [-5,4])block(x+u,y-3,1,3,'#bb8451')
+   if(!bay.amount)continue
+   let colors=shades[bay.kind]
+   for(let i=0;i<Math.ceil(Math.min(18,bay.amount*18/(STACK*efficiency(bay.store))));i++){
+    let u=x-4+i%3*3,v=y-3-2*Math.floor(i/3)
+    block(u,v,3,2,colors[0]);block(u,v,2,1,colors[1]);block(u,v,1,1,colors[2])
+   }
+  }
+  return
+ }
+ if(r.type==='Workshop'){
+  for(let i of benchList(r)){
+   let x=r.nodes[i].x
+   block(x-3,y-5,7,2,'#b6a18b');block(x-2,y-3,1,3,'#936d58');block(x+2,y-3,1,3,'#936d58')
+   let job=orders.find(o=>o.shop===r&&o.bench===i&&o.stage==='crafting')
+   if(job)piece(job.item,x,y-6)
+  }
+  let pile=orders.filter(o=>o.shop===r&&(o.stage==='supplied'||o.stage==='to bench'))
+  pile.forEach((o,i)=>piece('stone',r.input.x,y-i*4))
+  orders.filter(o=>o.shop===r&&(o.stage==='stocked'||o.stage==='claimed')).slice(0,3).forEach((o,i)=>piece(o.item,r.rack.x,y-5-i*5))
+
+  return
+ }
+ for(let o of r.orders)if(o.stage!=='installed')block(o.slot.at.x-2,y-1,5,1,'#605358')
+ if(!r.slots.length)return
+ if(r.type==='Forge'){
+  let hot=smith?.smithing?.phase==='forging'&&workers.includes(smith)&&!smith.duty
+  block(left+3,y-16,13,16,'#69606a');block(left+5,y-10,9,10,'#281f28')
+  for(let i=0;i<7;i++)block(left+6+i,y-2-(hot?(animationTick()+i*4)%8:0),1,2,hot?'#ffb640':'#a24936')
+  block(left+23,y-7,12,3,'#9ca6b2');block(left+26,y-4,6,4,'#53586a')
+  block(left+24,y-8,7,1,hot?'#ffe38e':'#c48354')
+ }
+ if(r.type==='Armory'){
+  block(left+3,y-2,width-6,2,'#915e38')
+  for(let i=0;i<6;i++){
+   let k=r.kits[i],x=left+6+i*7
+   block(x,y-11,1,9,'#6f564a');block(x-2,y-10,5,1,'#986845')
+   if(!k||k.state==='equipped')continue
+   let steel=k.magic?'#83ffea':'#c3d4df'
+   block(x-2,y-12,4,3,steel);block(x-1,y-11,3,1,'#303348')
+   block(x-2,y-8,5,5,k.magic?'#208e89':'#64798b')
+   block(x-1,y-7,2,2,k.magic?'#bdffed':'#ddb17a')
+   block(x+3,y-10,1,7,steel);block(x+2,y-5,3,1,'#df994c')
+  }
+ }
+ if(r.type==='Pantry'){
+  for(let i of [0,1,2])block(left+3,y-1-4*i,width-6,1,'#b57a50')
+  for(let i of [3,width-4])block(left+i,y-14,1,14,'#cb8a55')
+  let count=Math.min(12,Math.ceil(12*(food+ale)/(2*capacity('Pantry'))))
+  for(let i=0;i<count;i++){
+   let x=left+4+i%4*7,h=y-4-Math.floor(i/4)*4
+   block(x,h,6,4,'#855832');block(x,h,6,1,'#dba45e');block(x+2,h+1,2,2,i%2?'#e2be74':'#9aba56')
+  }
+ }
+ if(r.type==='Pantry'&&facility('Pantry')===r){
+  for(let [i,item] of ['food','ale'].entries()){
+   let stock=market.servings[item]
+   if(stock.length)wares(block,left+9+i*11,y-1,item,stock[0])
+  }
+ }
+ if(r.type==='Farm'){
+  block(left+3,y-2,width-6,2,'#754832')
+  for(let i=4;i<width-3;i+=4){
+   let stage=Math.min(4,Math.floor(growth(r)*4.8+(i%3)*.13))
+   let h=stage*2+1+(i%3===0?1:0),x=left+i
+   block(x,y-h-1,1,h,stage===4?'#d59d3a':'#8fae4b')
+   if(stage>0)block(x-1,y-h,3,1,'#b1cc65')
+   if(stage>1)block(x+1,y-4,2,1,'#749a40')
+   if(stage>=3)block(x-1,y-h-2,2,4,stage===4?'#ffce54':'#c5c954')
+  }
+ }
+ if(r.type==='Brewery'){
+  for(let slot of r.slots){
+   let x=left+1+16*slot.index,active=slot.owner?.serving&&!slot.owner.rough&&!slot.owner.duty
+   block(x,y-4,10,4,'#594343')
+   block(x+2,y-3,6,2,active&&animationTick()%10<5?'#fff08b':'#e26232')
+   block(x,y-10,10,6,'#ac532e');block(x+1,y-11,8,6,'#d77c3b')
+   block(x+2,y-10,2,4,'#ffc578');block(x+3,y-14,4,3,'#c77942')
+   block(x+4,y-15,9,2,'#ffb256');block(x+11,y-14,2,6,'#bc6a38')
+   block(x+10,y-4,4,4,'#915433')
+   if(active){
+    block(x+11,y-8+Math.floor(animationTick()/4)%4,1,1,'#ffdd7c')
+    for(let j=0;j<3;j++){
+     let h=(Math.floor(animationTick()/5)+j*3+x)%8
+     block(x+4+Math.round(Math.sin(h)),y-15-h,2,2,'#efeee9ac')
+    }
+   }
+  }
+ }
+ for(let slot of r.slots){
+  let x=slot.at.x
+  if(r.type==='Dormitory'){
+   if(r.slots.indexOf(slot)<extraPlaces(r,r.slots.length)){
+    block(x-4,y-11,9,2,'#af824e');block(x-3,y-12,6,1,'#a5c2c7')
+    if(slot.extra?.owner?.serving)block(x-3,y-13,3,2,'#e9b580')
+   }
+   block(x-4,y-3,9,2,'#8e5033')
+   block(x-4,y-8,1,8,'#d59656');block(x+4,y-5,1,5,'#b57946')
+   block(x-3,y-5,7,2,'#f4dbab');block(x-3,y-6,3,2,'#fff1cf')
+   block(x,y-6,4,3,'#5183aa')
+   if(slot.owner?.serving&&!slot.owner.duty){
+    block(x-3,y-7,3,3,'#ebac77');block(x,y-7,4,3,'#76abcd')
+    let h=slot.extra?.owner?4:Math.floor(animationTick()/15)%4
+    block(x-2,y-11-h,3,1,'#d1e9fa');block(x-1,y-10-h,1,1,'#d1e9fa');block(x-2,y-9-h,3,1,'#d1e9fa')
+   }
+  }
+  if((r.type==='Dining'||r.type==='Tavern')&&r.slots.indexOf(slot)<extraPlaces(r,r.slots.length)){
+   block(x-5,y-3,3,2,'#bb8254');block(x+3,y-3,2,2,'#bb8254')
+  }
+  if(r.type==='Tavern'){
+   if(slot.instrument&&!slot.owner?.serving&&!slot.extra?.owner?.serving)wares(block,x-2,y-4,'lute',false)
+   block(x-3,y-5,6,2,'#c6814e');block(x-2,y-3,1,3,'#845236');block(x+1,y-3,1,3,'#845236')
+  }
+  if(r.type==='Dining'){
+   block(x-3,y-4,7,1,'#d39650');block(x,y-3,1,3,'#885339')
+   block(x-2,y-5,3,1,'#ece2b6');block(x+2,y-6,1,2,'#e6ae54')
+  }
+ }
+}
+function ledger(){
+ let ship=market.ship
+ let trade=ship?ship.name+' / '+(ship.open?'Trading / '+ship.special+'/'+ship.specialStock+' '+(ship.elf?'enchantments':'lutes'):ship.atSea?'Ship at sea':'Wagon on the road'):
+ !depot?'Awaiting east portal':!coastRoad.ready?'Road '+Math.floor(100*((coastRoad.tip?.x||eastX)-eastX)/(shore-eastX))+'%':
+ market.next===Infinity?'Awaiting depot':'Ship in '+Math.ceil((market.next-clock)*24/DAY)+'h'
+ $('tradeInfo').textContent=trade+' / '+magicSets+' magic sets stored / '+market.credit+' credit'+(market.lastSale?' / Last sale '+market.lastSale:'')
+ $('merchants').textContent=ship?ship.name:'Trade'
+
+ let n=Math.max(1,workers.length),target=workers.length+BUFFER
+ const amount=t=>'<bdi class="'+(capacity(t)>=target?'ok':'low')+'">'+capacity(t)+'</bdi>'
+ let avgMood=Math.round(workers.reduce((n,w)=>n+mood(w),0)/n),bonus=prosperity()
+ $('wealth').innerHTML=rooms.reduce((n,r)=>n+royalCount(r),0)+' royal / '+rooms.reduce((n,r)=>n+(r.opulent||0),0)+' opulent / Wealth '+wealth.toLocaleString()+' of '+wealthGoal.toLocaleString()+' / '+Math.floor(wealth/n)+' each / <span class="'+(bonus<0?'low':'ok')+'">'+feeling(avgMood)+' '+avgMood+' ('+(bonus>=0?'+':'')+bonus+' wealth)</span>'
+ let core=stairwells[1]
+ $('stairs').title=stairwells.map(w=>w.name+' — '+w.landings.length+' flights').join(' / ')
+ $('east').textContent=depot?.stage==='installed'?'Depot':depot?'Building depot':'East passage'
+ $('gate').textContent=raid?.alert?'Gate !':'Gate'
+ $('gate').style.background=raid?.alert?'#973e31':''
+ $('defense').textContent=(abyss?'Demon wave '+abyss.waves+' / ':beasts.length?'Cavern alarm / '+beasts.length+' intruders / ':'')+fallen+' fallen / Gear '+sets+' stored / '+workers.filter(w=>w.duty?.gear).length+' equipped / '+report+(raid?.alert?' / '+raid.enemies.length+' goblins / '+(raid.breach?raid.lost+' wealth lost':'Gate '+raid.hp):'')
+ $('defense').style.color=raid?.alert?'#ff9875':'#a9c6dd'
+ $('day').textContent='Cycle '+cycle+' / '+(Math.cos(sunPhase()*Math.PI*2)>.35?'Night':'Daylight')+' / Sun '+String(Math.floor(sunPhase()*24)).padStart(2,'0')+':00 / Colony day '+day+' / '+String(Math.floor(clock%DAY*24/DAY)).padStart(2,'0')+':00'
+ $('capacity').innerHTML='Target '+target+' &nbsp; Beds '+amount('Dormitory')+' &nbsp; Meals/day '+amount('Farm')+' &nbsp; Ale/day '+amount('Brewery')
+ $('goods').textContent='Pantry '+food+' meals / '+ale+' ales'+(wagon.Farm+wagon.Brewery?' | Wagon '+wagon.Farm+' meals / '+wagon.Brewery+' ales':'')
+ $('health').innerHTML=['hunger','thirst','rest'].map((key,i)=>{
+  let avg=Math.round(workers.reduce((sum,w)=>sum+w[key],0)/n)
+  let low=workers.filter(w=>w[key]<=10).length
+  return ['Fullness','Hydration','Energy'][i]+' '+avg+'%'+(low?' <span class="low">('+low+' critical)</span>':'')
+ }).join(' &nbsp; ')
+ $('watch').textContent='Towers '+towers.filter(t=>t.hp).length+'/'+towers.length+' / '+towers.filter(t=>t.ever&&t.hp<100).length+' damaged'
+ $('network').textContent='Rail '+tracks.length+' tiles / Central stairs '+(core.bottom?.y===BEDROCK?'at bedrock':core.lower.length+'/'+(core.flights.length-core.firstDown)+' down')
+ $('bays').textContent='Stacks '+stacks.filter(s=>s.kind).length+' / '+stacks.length
+ let active=orders.filter(o=>o.stage==='crafting').length
+ $('craft').textContent=workshop?shops().length+' workshops / '+active+' crafting'+' / '+orders.length+' pending':'Workshop planned'
+ let pending=rooms.filter(r=>!r.ready).map(r=>r.type)
+ let flight=fronts.find(f=>f.spine)
+ let survey=fronts.find(f=>f.survey)
+ $('plan').textContent=flight?flight.spine.name+' stairs for '+flight.reason:survey?'Prospecting for '+survey.survey:pending.length?'Building '+pending.join(', '):demand()?'Awaiting site for '+demand():orders.length?'Furnishing rooms':works.length?'Masonry / '+works.length+' sections left':'Rooms ready'
+ let rough=workers.filter(w=>w.rough).length
+ $('news').textContent=transition?transition.label:rough?rough+' sleeping rough / '+news:news
+}
+function royalEffect(r){
+ const label={Tavern:'hospitality',Dormitory:'rest speed',Dining:'meal speed',Farm:'growth and tending',Brewery:'brewing speed',Pantry:'capacity',Storage:'stack capacity',Forge:'smithing speed',Armory:'equipped HP',Workshop:'craft speed'}
+ let items=r.slots.filter(slot=>slot.royal).length
+ let level=finishLevel(r)
+ return 'Level '+(level+1)+' '+finishes[level]+' / '+(r.style||r.type)+' / '+(r.links?.size||0)+' floor links / Royal '+items+'/'+r.slots.length+' furnishings, '+(royalCount(r)-items)+'/'+(r.panels?.length||0)+' walls / '+(r.opulent||0)+' opulent (+'+(royalCount(r)+(r.opulent||0))*4+'% '+label[r.type]+') / '
+}
+function locationOf(w){
+ let b=w.duty?.body
+ return b?{x:b.x,y:feet(b)}:w
+}
+function inspect(){
+ if(!selected)return ''
+ if(selected.watch)return (selected.hp?finishes[defenseLevel(selected)]+' ':'')+selected.style+' '+(towers.indexOf(selected)+1)+' / '+selected.hp+' HP / '+(selected.job?selected.job.item:!gateBuilt?'Awaiting gate':wealth<selected.need?'Needs '+selected.need+' wealth':selected.hp===100?'Ready':'Awaiting stone')+' / '+(selected.hp*TOWER_VALUE+(selected.royal?ROYAL_VALUE:0)+(selected.opulent?OPULENT_VALUE:0))+' wealth'
+ if(selected.history)return (selected.rail?(grade(selected)?'Downhill rail':selected.cartDir?'Level rail '+(selected.cartDir>0?'east':'west'):'Unfinished rail link'):selected.booked?'Laying track':'Path')+' / Loaded trips last 3 days: '+selected.history.join(', ')+' / Today: '+selected.today
+ if(selected.incoming!==undefined)return (selected.kind||'Empty')+' stack / '+selected.amount+' of '+Math.round(STACK*efficiency(selected.store))+' / '+selected.incoming+' inbound / '+selected.outgoing+' reserved'
+ if(selected.type){
+  let r=selected,used=places(r).filter(s=>s.owner).length
+  if(!r.ready)return r.type+' under construction'
+  if(r.bays)return (r.deep?'Deep store':'Storage')+' / '+r.bays.filter(s=>s.kind).length+' of 8 stacks claimed / '+r.bays.reduce((n,s)=>n+s.amount,0)+' stored'
+  if(r.type==='Workshop')return 'Workshop / '+benchList(r).length+' benches / '+orders.filter(o=>o.shop===r&&o.stage==='stocked').length+' on rack / '+orders.filter(o=>o.shop===r).length+' pending'
+  if(r.orders?.some(o=>!['unrequested','installed'].includes(o.stage)))return r.type+' / '+r.slots.length+' installed / furnishing to demand'
+  if(r.type==='Armory')return 'Armory / '+r.kits.length+'/6 assigned / '+r.kits.filter(k=>k.magic).length+' enchanted / '+r.kits.filter(k=>k.state==='equipped').length+' deployed'
+  if(r.type==='Forge')return 'Forge / '+(smith?.smithing?.phase||'idle')+' / '+COPPER_PER_SET+' copper per set / '+metalUsed+' used'
+  if(r.type==='Tavern')return 'Tavern / '+used+' guests / '+roomCapacity(r)+' seats / '+r.slots.filter(s=>s.instrument).length+' lutes'
+  if(r.type==='Pantry')return 'Pantry - '+roomCapacity(r)+' spaces per supply'
+  if(r.type==='Farm')return 'Farm - '+Math.floor(growth(r)*100)+'% grown / '+(used?'tending':roomCapacity(r)+' meals per harvest')
+  if(r.type==='Brewery')return r.type+' - '+roomCapacity(r)+'/day - '+(r.last===day?'batch finished':used?'staffed':'waiting')
+  return r.type+' - '+used+'/'+roomCapacity(r)+' reserved'
+ }
+ let w=selected,task=w.respite&&!w.duty?(w.visit?'Recovering / '+w.visit.activity:'Returning to work'):w.duty?w.duty.phase+' / '+Math.max(0,w.duty.hp)+' HP / '+(w.duty.gear?'equipped':'unarmed'):w.smithing?w.smithing.phase:w.rough?'Passed out - sleeping rough':w.build?w.build.stage+' / '+w.build.item+(w.build.masonry?' ('+w.build.delivered+'/'+w.build.cost+' stone)':''):w.visit?(w.serving?w.visit.activity:'To '+w.visit.r.type):
+  w.fetch?'To wagon':w.load?'Hauling '+w.load.kind:w.pick?'Collecting '+w.pick.kind:w.cargo?'Delivering supplies':w.job?'Digging '+(materials[w.job.kind]||w.job.room?.type||'tunnel'):'Idle'
+ return 'Dwarf '+(workers.indexOf(w)+1)+' / '+(w.cart===clock?'Riding '+w.cartSpeed.toFixed(1)+'x / ':'')+task+' / '+feeling(mood(w))+' '+mood(w)+(mood(w)>=HAPPY?' (+25% speed)':'')+' / Full '+Math.round(w.hunger)+'% / Hydrated '+Math.round(w.thirst)+'% / Rested '+Math.round(w.rest)+'%'
+}
+v.onpointerup=e=>{
+ if(!press||Math.hypot(e.offsetX-press.x,e.offsetY-press.y)>4)return
+ let x=cx+(e.offsetX-v.width/2)/zoom,y=cy+(e.offsetY-v.height/2)/zoom
+ selected=workers.filter(w=>Math.abs(locationOf(w).x-x)<=4&&Math.abs(locationOf(w).y-4-y)<=5)
+  .sort((a,b)=>Math.hypot(a.x-x,a.y-4-y)-Math.hypot(b.x-x,b.y-4-y))[0]||
+  towers.find(t=>Math.abs(t.at.x-x)<12&&y>=t.at.y-46&&y<=t.at.y+3)||
+  segments.find(n=>Math.abs(n.x-x)<=2&&Math.abs(n.y-y)<=1.5)||
+  stacks.find(s=>Math.abs(s.at.x-x)<6&&y>=s.at.y-17&&y<=s.at.y)||
+  rooms.find(r=>r.nodes&&x>=r.nodes[0].x-2&&x<=r.nodes.at(-1).x+2&&y>=r.entry.y-19&&y<=r.entry.y)
+ press=null
+}
+function minZoom(){return Math.max(v.width/W,Math.min(.5,v.width/3680,v.height/(H+360)))}
+function visit(x,y){
+ follow=false;cx=x;cy=y;zoom=Math.max(minZoom(),Math.min(v.width/540,v.height/280))
+}
+$('frontier').onclick=()=>{
+ let t=towers[watchIndex++%towers.length]
+ follow=false;selected=t;cx=t.at.x-45;cy=t.at.y-24
+ zoom=Math.max(minZoom(),Math.min(6,v.width/355,v.height/180))
+}
+$('gate').onclick=()=>{
+ follow=false;cx=raid?GATE-50:X-96;cy=Y-20;zoom=Math.max(minZoom(),Math.min(9,Math.floor(v.width/(raid?340:180))));selected=null
+}
+$('abyss').onclick=()=>{
+ selected=null;follow=false;cx=inferno.x;cy=BEDROCK+100
+ zoom=Math.max(minZoom(),Math.min(v.width/(2*mountainRadius+60),v.height/245))
+}
+$('deep').onclick=()=>{
+ let list=caves.filter(c=>c.bottom||c.access)
+ let cave=(list.length?list:caves)[caveIndex++%(list.length||caves.length)]
+ visit(cave.x,cave.y)
+}
+$('inn').onclick=()=>{let r=rooms.find(r=>r.type==='Tavern');if(r){selected=r;visit(r.center?.x||r.entry.x,r.entry.y-10)}else center()}
+$('royal').onclick=()=>{
+ let list=rooms.filter(r=>royalCount(r)>0)
+ let room=list.length?list[royalIndex++%list.length]:gilder?.r
+ if(room===fort){selected=null;visit(gilder.target.at.x,gilder.target.at.y);return}
+ if(!room){news='Royal upgrades require a forge, armory and 12 gold';lastLedger=-1;return}
+ follow=false;selected=room;cx=room.center.x;cy=room.center.y-9
+ zoom=Math.max(minZoom(),Math.min(10,Math.floor(v.width/130)))
+}
+$('arms').onclick=()=>{
+ let list=armories().concat(facility('Forge')||[]),r=list[(list.indexOf(selected)+1)%list.length]
+ if(!r){center();return}
+ follow=false;cx=r.center?.x||r.entry.x+48;cy=r.entry.y-8
+ zoom=Math.max(minZoom(),Math.min(9,Math.floor(v.width/148)));selected=r
+}
+$('rails').onclick=()=>{
+ let n=crew?.batch[crew.index]||tracks.slice().sort((a,b)=>b.score-a.score)[0]||candidates[0]?.[0]||segments.slice().sort((a,b)=>b.today-a.today)[0]
+ if(!n){center();return}
+ follow=false;selected=n;cx=n.x;cy=n.y-8;zoom=Math.max(minZoom(),Math.min(8,Math.floor(v.width/160)))
+}
+$('stores').onclick=()=>{
+ let list=rooms.filter(r=>r.type==='Storage')
+ if(!list.length){center();return}
+ let room=list[storeIndex++%list.length]
+ follow=false;cx=room.center?.x||room.entry.x+72;cy=room.entry.y-8
+ zoom=Math.max(minZoom(),Math.min(10,Math.floor(v.width/148)));selected=room
+}
+$('shop').onclick=()=>{
+ let list=shops(),r=list[(list.indexOf(selected)+1)%list.length]||rooms.find(r=>r.type==='Workshop')
+ if(!r){center();return}
+ follow=false;cx=r.center?.x||r.entry.x+48;cy=r.entry.y-8
+ zoom=Math.max(minZoom(),Math.min(10,Math.floor(v.width/140)));selected=r
+}
+$('dorm').onclick=()=>{
+ const list=rooms.filter(r=>r.type==='Dormitory')
+ if(!list.length){center();news='Dormitory planned after the pantry';lastLedger=-1;return}
+ let r=list[dormIndex++%list.length]
+ follow=false;cx=r.entry.x+4*r.lead+42;cy=r.entry.y-8
+ zoom=Math.max(minZoom(),Math.min(9,Math.floor(v.width/150)))
+ selected=r
+}
+$('forest').onclick=()=>visit(785,surface[785]-57)
+$('stairs').onclick=()=>{
+ let well=stairwells[stairView]
+ stairView=(stairView+1)%stairwells.length
+ let offset=well.name==='West'?84:-well.len*2
+ let active=fronts.find(f=>f.spine===well)
+ let end=active?.tip||well.landings.at(-1)||well
+ visit(well.x+offset,end.y+Math.max(-90,Math.min(90,well.y-end.y)))
+ $('stairs').textContent=well.name+' stairs'
+}
+$('peak').onclick=()=>visit(summit,highPoint?.y||100)
+$('details').onclick=()=>{
+ let hidden=document.body.classList.toggle('compact')
+ $('details').textContent=hidden?'Show info':'Hide info'
+ $('details').setAttribute('aria-expanded',String(!hidden))
+ resize()
+}
+$('merchants').onclick=()=>{
+ let s=market.ship
+ selected=null
+ if(s)visit(s.atSea?s.x:s.wagon,s.atSea?sea-25:surface[s.wagon]-20)
+ else visit(coastRoad.tip?.x||eastX,coastRoad.tip?.y||eastY)
+ follow='trade'
+ zoom=Math.max(minZoom(),Math.min(v.width/265,v.height/145))
+}
+$('east').onclick=()=>visit(depot?eastX+12:highRoad?.x||eastX,eastY-12)
+$('west').onclick=()=>visit(westMine?.x||X,westMine?.y||Y+264)
+$('coast').onclick=()=>visit(shore,sea-18)
+let lastLedger=-1
+function leisurePose(w){
+ return Math.floor((clock-w.visit.began)/100)%4
+}
+function illuminate(){
+ const phase=sunPhase()
+ const night=(1+Math.cos(phase*Math.PI*2))/2
+ g.fillStyle='rgba(13,23,75,'+(.04+.36*night)+')'
+ g.fillRect(cx-v.width/zoom/2-1,cy-v.height/zoom/2-1,v.width/zoom+2,v.height/zoom+2)
+ function lamp(x,y,radius,torch=false){
+  if(Math.abs(x-cx)>v.width/zoom/2+radius||Math.abs(y-cy)>v.height/zoom/2+radius)return
+  const pulse=1+.045*Math.sin(animationTick()*.15+x)
+  let halo=g.createRadialGradient(x,y,1,x,y,radius*pulse)
+  halo.addColorStop(0,'rgba(243,170,77,.24)');halo.addColorStop(.4,'rgba(228,130,49,.10)');halo.addColorStop(1,'rgba(255,136,35,0)')
+  g.fillStyle=halo;g.fillRect(x-radius*1.06,y-radius*1.06,radius*2.12,radius*2.12)
+  if(torch){box(g,x,y-2,2,3,'#bb6639');box(g,x,y-1,1,1,'#e7a55a')}
+ }
+ if(depot)lamp(eastX+4,eastY-10,23,true)
+ for(let n of stairLandings)lamp(n.x,n.y-10,17,true)
+ for(let f of fort)if(f.done)lamp(f.at.x+3,Y-f.done*4-2,27,true)
+ for(let t of towers)if(t.hp)lamp(t.at.x+4,t.at.y-21,33,true)
+ for(let r of rooms)if(r.ready){
+  lamp(r.nodes[0].x,r.center.y-14,23,true)
+  if(r.type==='Tavern'||r.type==='Forge')lamp(r.center.x,r.center.y-12,25,true)
+ }
+ for(let e of raid?.enemies||[])lamp(e.x+4,(e.entered?e.y:feet(e))-8,19,true)
+ for(let b of beasts)lamp(b.x+3,b.y-7,16,true)
+}
+function drawRoyal(slot,room,rect){
+ const x=slot.at.x,y=slot.at.y
+
+ switch(room.type){
+ case 'Storage':
+  rect(x-5,y-2,10,2,'#cf943b');rect(x-1,y-2,2,2,'#ffe9ad');break
+ case 'Workshop':
+  rect(x-3,y-5,7,2,'#edb656');rect(x-2,y-3,5,2,'#87455d');break
+ case 'Forge':
+  rect(x+1,y-7,12,2,'#ffcc68');rect(x+4,y-5,6,5,'#ae7837');break
+ case 'Dormitory': // A four-poster bed with a plum canopy and embroidered cover.
+  for(let u of [-4,4])rect(x+u,y-13,1,13,'#e3ae50')
+  rect(x-4,y-13,9,1,'#ffe197')
+  rect(x-3,y-10,2,3,'#ae4967');rect(x+2,y-10,2,3,'#ae4967')
+  rect(x,y-6,4,3,'#985480');rect(x+1,y-6,1,3,'#ffe990');break
+ case 'Dining':
+  rect(x-4,y-5,9,2,'#f3be62');rect(x-1,y-5,3,5,'#86445f')
+  rect(x-1,y-1,3,1,'#ffdd7c');rect(x+2,y-7,2,2,'#ffe698');break
+ case 'Tavern':
+  rect(x-3,y-10,2,7,'#cc954a');rect(x-3,y-10,6,2,'#eabb65')
+  rect(x-2,y-8,4,4,'#a44450');rect(x-3,y-5,6,2,'#da8363');break
+ case 'Brewery':
+  rect(x-8,y-8,8,2,'#f4bb55');rect(x-5,y-12,4,2,'#ffe093');rect(x+2,y-13,2,2,'#ffd664');break
+ case 'Farm':
+  rect(x-8,y-3,17,2,'#bc923f');for(let u of [-6,0,6]){rect(x+u,y-7,1,4,'#f6cb69');rect(x+u-1,y-8,3,2,'#df9bb9')}break
+ case 'Armory':
+  rect(x-22,y-2,42,1,'#f4c568');break
+ case 'Pantry':
+  for(let u of [-7,7])rect(x+u,y-13,2,13,'#d8a358')
+  rect(x-7,y-14,16,2,'#ffe49a');rect(x-2,y-15,5,2,room.type==='Pantry'?'#97b557':'#81b3cb');break
+ default:
+  rect(x-6,y-7,13,2,'#efc36a');rect(x-3,y-5,7,3,'#8c5265')
+  rect(x-1,y-6,3,3,'#f8dc8e');break
+ }
+}
+function createInferno(center){
+ // Keep the geological and colony random streams independent of decoration.
+ let previous=seed, R=mountainRadius
+ inferno={x:center,roof:[],glints:[],devils:[]}
+ let palettes=[
+  ['#8c4119','#d68419','#ffcf48','#fff4ae'],
+  ['#314b88','#187dae','#58e5eb','#ddffff'],
+  ['#6d2264','#ac37ab','#fc80d5','#fff0fc'],
+  ['#264f54','#078775','#4de9af','#dcffed']
+ ]
+ let phase=random()*6,shade=0
+ for(let i=-R;i<=R;i++){
+  let x=center+i
+  let arch=Math.sqrt(Math.max(0,1-(i/R)**6))
+  shade=shade*.76+random()*4-2
+  let scallop=14*Math.sin(i/26+phase)+8*Math.cos(i/11)+5*Math.sin(i/4)
+  let spike=22*Math.pow(Math.max(0,Math.cos(i/7+phase)),8)
+  let top=Math.max(BEDROCK+9,H-Math.round(arch*(165+scallop-spike+shade)))
+
+  inferno.roof.push(top)
+
+  for(let y=top;y<H;y++){
+   hollow[y*W+x]=1
+   let band=Math.min(8,Math.floor((y-BEDROCK)/22))
+   paint(x,y,1,1,['#180f20','#210e20','#2a1021','#361020','#4a1020','#64121e','#801719','#ac1d13','#df3110'][band])
+  }
+  // Backlit basalt needles recede behind the lava.
+  let crags=Math.round(arch*(8+20*(1+Math.sin(i/16))+35*Math.max(0,Math.sin(i/5))**5))
+  if(crags>0)paint(x,H-crags,1,crags,'#481326')
+  for(let j=0;j<12;j++){
+   let y=top-1-j
+   if(y<=BEDROCK||random()<.18+j*.045)continue
+   ore[y*W+x]=2
+   paint(x,y,1,1,palettes[0][Math.floor(random()*3)])
+  }
+ }
+ // Tapered, faceted mineral clusters grow inwards from the vault and its flanks.
+ for(let i=2-R;i<=R-2;i+=2+Math.floor(random()*5)){
+  let color=random()<.42?0:1+Math.floor(random()*3)
+  let palette=palettes[color],size=3+Math.floor(random()*12)
+  for(let j=-2;j<=2;j++){
+   let x=center+i+j,top=inferno.roof[i+j+R]
+   let end=Math.min(H-8,top+size-Math.abs(j)*3)
+   for(let y=top-3;y<=end;y++){
+    if(y<=BEDROCK)continue
+    let k=y*W+x
+    ore[k]=color?3:2;hollow[k]=0
+    paint(x,y,1,1,palette[y===end?3:j<0?2:j===0?1:0])
+   }
+   if(j===0&&end>top)inferno.glints.push({x,y:end,phase:Math.floor(random()*170)})
+  }
+ }
+ for(let i=100;i<2*R-100;i+=35)inferno.devils.push({home:center-R+i,phase:random()*6,speed:.008+random()*.014,span:18+random()*34})
+ seed=previous
+}
+function flyingDevil(r,x,y,t){
+ let wing=Math.round(3*Math.sin(t))
+ for(let d of [-1,1]){
+  for(let j=0;j<5;j++){
+   let edge=y-2+Math.round(wing*j/4)-Math.min(j,2)
+   r(x+d*(3+j),edge,1,5-j,'#460c24')
+   r(x+d*(3+j),edge,1,1,'#f14a26')
+  }
+  r(x+d*2,y-6,1,3,'#ffad5e')
+  r(x+d*3,y-7,1,2,'#ffdb87')
+ }
+ r(x-2,y-4,5,4,'#991331');r(x-1,y,3,3,'#470f27')
+ r(x-1,y-3,1,1,'#fff796');r(x+1,y-3,1,1,'#fff796')
+ r(x,y+3,1,2,'#ce3428');r(x+1,y+4,2,1,'#ed7a33')
+}
+function lavaLake(r){
+ let x=inferno.x, reach=mountainRadius-14
+ for(let i=-reach;i<=reach;i+=2){
+  let y=H-26+Math.round(2*Math.sin(i/9+animationTick()*.1)+Math.sin(i/4-animationTick()*.17))
+  let depth=Math.min(1,(reach-Math.abs(i))/35)
+  y=H-Math.round((H-y)*depth)
+  r(x+i,y,2,H-y,'#bb130e')
+  r(x+i,y,2,Math.round(11*depth),'#fa3910')
+  r(x+i,y,2,3,'#ff9e18')
+  if(Math.sin(i/6+animationTick()*.08)>.35)r(x+i,y,2,1,'#ffeb80')
+  if(Math.sin(i*.23-animationTick()*.04)>.45)r(x+i,y+6,2,2,'#ff7412')
+ }
+ for(let i=0;i<215;i++){
+  let age=(animationTick()+31*i)%87,offset=Math.round(Math.sin(174*i)*(reach-40)+Math.sin(age/13)*5)
+  if(H-27-age<=inferno.roof[offset+mountainRadius]+15)continue
+  r(x+offset,H-27-age,1,2,age<42?'#ffe571':'#da502b')
+ }
+ for(let p of inferno.glints)if((p.phase+animationTick())%170<5&&ore[p.y*W+p.x]){
+  r(p.x-1,p.y,3,1,'#fffcd1');r(p.x,p.y-1,1,3,'#fffcd1')
+ }
+ for(let devil of inferno.devils){
+  let t=animationTick()*devil.speed+devil.phase
+  let dx=devil.home+Math.sin(t)*devil.span
+  let top=Math.max(...inferno.roof.slice(Math.floor(dx-x)+mountainRadius-8,Math.floor(dx-x)+mountainRadius+10))+23
+  if(top>H-38)continue
+  let y=top+(H-38-top)*(.5+.42*Math.sin(t*1.7))
+  flyingDevil(r,dx,y,t*12)
+ }
+}
+function lavaLight(){
+ let extent=Math.floor(mountainRadius/112)
+ for(let i=-extent;i<=extent;i++){
+  let x=inferno.x+i*112,y=H-26,radius=127+Math.sin(animationTick()*.08+i)*7
+  let halo=g.createRadialGradient(x,y,0,x,y,radius)
+  halo.addColorStop(0,'rgba(255,84,6,.58)')
+  halo.addColorStop(.5,'rgba(255,16,0,.28)')
+  halo.addColorStop(1,'rgba(255,0,0,0)')
+  g.fillStyle=halo;g.fillRect(x-radius,y-radius,radius*2,radius*2)
+ }
+}
+// Cache heat arrival times in rock coordinates. A warped central vent heats
+// first, with faster propagation along fractures and pockets of porous rock.
+function magmaField(){
+ const canvas=document.createElement('canvas'),w=canvas.width=1750,h=canvas.height=H/2
+ const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(w,h)
+ let arrival=new Float32Array(w*h),strength=new Float32Array(w*h),feather=new Float32Array(w*h)
+ let offset=cycle*13,base=summit-w
+ for(let j=0;j<h;j++){
+  let y=j*2,axis=summit+Math.sin(y/79)*35+Math.sin(y/27)*13
+  let width=45+y*.17+18*Math.cos(y/37)
+  for(let i=0;i<w;i++){
+   let x=base+i*2,k=j*w+i
+   let grain=((Math.imul(x+offset,374761393)^Math.imul(y,668265263))>>>8)/16777216
+   let fold=Math.sin(x/49+y/71+offset)+.5*Math.sin(x/17-y/22)+.25*Math.cos(x/5+y/9)
+   let d=Math.abs(x-axis+fold*width*.28)
+   let fissure=Math.max(0,1-Math.abs(Math.sin(x/64+y/55+fold*1.5)) * 8)
+   arrival[k]=Math.max(0,(H-y)*.132+Math.max(0,d-width*.28)*.217+fold*7+grain*9-fissure*23)
+   // Irregular thermal diffusion around the conduit, independent of buffer edges.
+   let spread=300+y*.31+fold*47+Math.sin(y/66)*51
+   let radial=d/spread
+   feather[k]=Math.exp(-1.55*radial*radial)*blend(0,1,(H-2-y)/(150+fold*26))
+   strength[k]=Math.max(.08,Math.min(1,.36+.58/(1+(d/width)**2)+fold*.1+grain*.17+fissure*.35))
+  }
+ }
+ return {canvas,ctx,pixels,arrival,strength,feather,base,w,h,frame:-1}
+}
+function moltenRock(age){
+ let field=transition.heat??=magmaField()
+ let {canvas,ctx,pixels,arrival,strength,feather,base,w,h}=field
+ if(field.frame!==age){
+  field.frame=age
+  let data=pixels.data
+  let blush=blend(0,1,(age-250)/80)*blend(0,1,(435-age)/85)
+  for(let i=0;i<w;i++){
+   let top=surface[base+2*i]
+   for(let j=0,k=i;j<h;j++,k+=w){
+    let p=k*4,delay=arrival[k]
+    let hot=blend(0,1,(age-delay+18)/84)*blend(0,1,(515-age-delay*.28)/104)*strength[k]
+    hot=Math.max(hot,blush*(.54+.23*strength[k]))
+    if(j*2<top||hot<=0){data[p+3]=0;continue}
+    let squared=hot*hot,quartic=squared*squared
+    data[p]=130+hot*160
+    data[p+1]=10+quartic*180
+    data[p+2]=6+quartic*squared*50
+    data[p+3]=hot*219*feather[k]*blend(0,1,(2*j-top)/34)
+   }
+  }
+  ctx.putImageData(pixels,0,0)
+ }
+ g.drawImage(canvas,base,0,w*2,H)
+}
+function weatherTop(){
+ return Math.floor(cy-v.height/(2*zoom))-100
+}
+function firestorm(r,age){
+ let top=weatherTop()
+ // Keep impacts fixed through the terrain swap and wash away ash in patches.
+ for(let i=0;i<1860;i++){
+  let x=(i*997)%W,y=Math.min(sea,surface[x])
+  let start=172+(i*71)%191,duration=30+i%27
+  let t=age-start,hit=t-duration
+  if(t<0)continue
+  let size=2+i%5,drift=95*Math.sin(i*1.37)+28*Math.sin(i)
+  if(hit<0){
+   let f=t/duration
+   let u=x-drift*(1-f),v=top+(y-top)*f*f
+   for(let j=3;j>=0;j--)r(u-j*drift*.025,v-j*size*1.6,size+1,size*2,
+    ['#ffeb8c','#ff8a18','#e5400c','#ac30237a'][j])
+   continue
+  }
+  if(surface[x]>sea)continue
+  let wash=Math.min(1,(age-495-35*Math.sin(x/105)-i%24)/105)
+  if(wash>=1)continue
+  let width=6+size*3
+  for(let j=-width;j<width;j+=4){
+   let depth=(1-Math.abs(j)/width)*(9+size*3)*(1-Math.max(0,wash))
+   if(depth<1||x+j<0||x+j>=W)continue
+   r(x+j,surface[x+j]-1,4,depth+1,j%3?'#241d22d9':'#442c28d9')
+  }
+  if(hit<14)for(let j=-2;j<=2;j++)r(x+j*hit,y-hit*(4-Math.abs(j))+hit*hit*.24,3,3,'#ffaf24')
+  let burn=Math.min(1,(490-age+i%31)/68,(100+size*24-hit)/55)
+  if(burn>0){
+   let flame=burn*size*(3+1.6*Math.sin(age*.43+i))
+   r(x-3,y-flame,7,flame+2,'#ed4611')
+   r(x-2,y-flame*.58,4,flame*.58+1,'#ffbe39')
+   r(x+Math.sin(age*.1+i)*6,y-flame-(age+i)%32,4,5,'#44363a99')
+  }
+ }
+}
+function drawVolcano(r){
+ let age=transition.age
+ if(age>=RAIN_END)return
+ let peak=surface[summit],bSky=Math.ceil(v.height/zoom)
+ if(age<515)moltenRock(age)
+ if(age>=170&&age<470){
+  for(let {target,start,end} of transition.strikes){
+   let t=(age-start)/(end-start),u=age-end
+   if(t<0||u>30)continue
+   if(u<0){
+    for(let i=9;i>=0;i--){
+     let f=Math.max(0,t-i*.012)
+     let x=summit+(target.at.x-summit)*f,y=peak+(target.at.y-peak)*f-1120*f*(1-f)
+     r(x-10+i,y-10+i,21-2*i,21-2*i,i>4?'#db491d':i?'#ffbc37':'#512032')
+     if(!i)r(x-6,y-5,10,6,'#ff6e19')
+    }
+   }else for(let i=0;i<32;i++){
+    let x=target.at.x+Math.sin(i*9)*u*2.1,y=target.at.y-u*(2+i%6)+u*u*.21
+    if(y<=target.at.y)r(x,y,6,6,['#ffdb54','#ff5413','#5c4d59'][i%3])
+   }
+  }
+  for(let i=0;age<340&&i<170;i++){
+   let t=(age-170+i*19)%85
+   if(t>age-170)continue
+   let x=summit+Math.sin(i*91)*t*5
+   let y=peak-t*(3+2*Math.sin(i*17))+.099*t*t
+   r(x,y,4+i%6,6+i%5,i%3?'#ff8925':'#ffde71')
+  }
+  for(let side of [-1,1])for(let j=0;j<Math.min(mountainRadius,(age-170)*9);j+=4){
+   let x=summit+j*side
+   if(age>360+Math.sin(j/20)*8+j*.08)continue
+   let stream=surface[x]-5+Math.round(2*Math.sin(j/10-age*.23))
+   r(x,stream,5,15+Math.sin(j/12)*5,'#cf3511')
+   r(x,stream,5,6,Math.sin(j/13-age*.35)>.4?'#ffdf63':'#ff8212')
+  }
+ }
+ if(age>=170)firestorm(r,age)
+ if(age>=485){
+  let intensity=Math.min(1,(age-485)/36,(RAIN_END-age)/48)
+  r(0,-bSky,W,H+2*bSky,'rgba(31,55,82,'+intensity*.34+')')
+  let top=weatherTop(),span=sea-top,elapsed=age-485
+  let speed=Math.max(16,span/58)
+  for(let i=0;i<Math.ceil(W*span/2000);i++){
+   let x=(i*397+age*3)%W,ground=Math.min(sea,surface[x])
+   let distance=elapsed*speed-(Math.imul(i,1597334677)>>>0)/4294967296*span
+   if(distance<0)continue
+   let y=top+distance%span
+   if(y>=ground||x<cx-v.width/(2*zoom)-4||x>cx+v.width/(2*zoom)+4)continue
+   if(age>RAIN_END-48&&((i*73)%101)/101>intensity)continue
+   r(x,y,2,Math.min(12,ground-y),'#b5deefaa')
+   if(y>=ground-14)r(x-3,ground-2,8,2,'#cee6ef')
+  }
+ }
+
+}
+function eruptionSky(age,top){
+ let heat=blend(0,1,(age-60)/115)*blend(0,1,(485-age)/125)
+ if(!heat)return
+ g.save()
+ g.beginPath();g.moveTo(0,top-4);g.lineTo(W,top-4)
+ for(let x=W-1;x>=0;x-=3)g.lineTo(x,surface[x]-2)
+ g.closePath();g.clip()
+ let sky=g.createLinearGradient(0,Math.min(-480,top),0,sea)
+ sky.addColorStop(0,'#210f26');sky.addColorStop(.32,'#702032')
+ sky.addColorStop(.63,'#dc4420');sky.addColorStop(1,'#ffb53e')
+ g.globalAlpha=.76*heat;g.fillStyle=sky;g.fillRect(0,top-4,W,sea-top+8)
+ let glow=g.createRadialGradient(summit,45,0,summit,45,820)
+ glow.addColorStop(0,'#ffdd68');glow.addColorStop(.44,'#ff521290');glow.addColorStop(1,'#b9231200')
+ g.fillStyle=glow;g.fillRect(summit-820,top-4,1640,sea-top+8)
+ for(let i=0;i<180;i++){
+  let x=summit-2300+(i*337+age*(.3+i%5*.08))%4300
+  let y=-700+(i*149)%1020+13*Math.sin(x/95)
+  box(g,x,y,70+i%103,5+i%13,i%3?'#44112632':'#ff90332e')
+ }
+ g.restore()
+}
+function draw(photo=false){
+ if(transition&&transition.age<RAIN_END)eruptionView()
+ else zoom=Math.max(minZoom(),zoom)
+ if(follow==='trade'){
+  let s=market.ship
+  cx=s?(s.atSea?s.x:s.open?eastX+40:s.wagon):coastRoad.tip?.x||eastX
+  cy=(s?s.atSea?sea:surface[s.wagon]:coastRoad.tip?.y||eastY)-22
+ }else if(follow){
+  let lead=abyss&&beasts.find(b=>b.demon&&b.hp>0)
+  cx=lead?lead.x:focus.x
+  cy=lead?lead.y-32:focus.y
+ }
+ let a=v.width/zoom,b=v.height/zoom
+ cx=a>W?W/2:Math.max(a/2,Math.min(W-a/2,cx))
+ cy=Math.min(H-b/2,Math.max(b/2,cy))
+ if(transition&&transition.age<RAIN_END)cx=Math.max(a/2,Math.min(W-a/2,summit-490))
+ g.setTransform(zoom,0,0,zoom,Math.round(v.width/2-cx*zoom),Math.ceil(v.height/2-cy*zoom))
+ g.imageSmoothingEnabled=false
+ if(cy-b/2<0){
+  let top=Math.floor(cy-b/2)-4
+  let sky=g.createLinearGradient(0,Math.min(-650,top),0,0)
+  sky.addColorStop(0,'#12172f');sky.addColorStop(.6,'#214265');sky.addColorStop(1,'hsl(208,40%,42%)')
+  g.fillStyle=sky;g.fillRect(0,top,W,4-top)
+ }
+ g.drawImage(map,0,0)
+ if(transition&&transition.age<485)eruptionSky(transition.age,cy-b/2)
+ if(cx+a/2>shore-8)surf()
+ if(cx+a/2>=X-802&&cx-a/2<X+2400)drawFloors()
+ const r=(...args)=>box(g,...args)
+ let seeAbyss=cy+b/2>BEDROCK&&Math.abs(cx-inferno.x)<a/2+mountainRadius
+ if(seeAbyss)lavaLake(r)
+ for(let n of stairLandings){
+  r(n.x-3,n.y,7,2,'#685752');r(n.x-3,n.y,7,1,'#c59a6e')
+  r(n.x-1,n.y-9,2,9,'#524443');r(n.x-2,n.y-9,4,1,'#8d7465')
+ }
+ merchantView(r)
+ drawDepot(r)
+ drawFrontier(r)
+ drawFort(r)
+ if(raid){
+  for(let e of raid.enemies){
+   let x=Math.round(e.x),y=e.entered?e.y:feet(e),skin=e.hit>clock?'#ffe1ad':'#9ac350'
+   r(x-2,y-2,2,2,'#51382b');r(x+1,y-2,2,2,'#714032')
+   r(x-2,y-5,5,3,e.archer?'#644491':'#873735');r(x-2,y-8,5,4,skin)
+   r(x-4,y-8,2,2,skin);r(x-3,y-6,2,1,skin)
+   r(x+1,y-7,2,1,'#351e28');r(x+2,y-5,1,1,'#fffbd5')
+   let side=e.dir||1
+   if(e.archer){
+    r(x-3,y-9,6,2,'#8d68bc')
+    r(x+side*5,y-7,1,5,'#f4b871')
+    r(x+side*4,y-8,1,7,'#9b7253')
+    r(x+side*3,y-9,1,9,'#b8a087')
+   }else{
+    let l=e.swing>clock?7:4
+    r(side>0?x+3:x-3-l,y-4,l,1,'#bc8557')
+    r(x+side*(l+2),y-5,2,2,'#d3d1cc')
+   }
+   r(x-2,y-10,Math.ceil(5*e.hp/12),1,'#ff654a')
+  }
+  if(!raid.breach)for(let a of raid.arrows){
+   for(let j=0;j<5;j++)r(a.x-j*a.vx*.45,a.y-j*a.vy*.45,1,1,j?'#ffe3b1':'#fff')
+  }
+  if(raid.alert)r(X-144,Y-49,32,2,'#6f3834');if(raid.alert)r(X-144,Y-49,32*raid.hp/Math.max(1,raid.max),2,'#f7bf68')
+ }
+ for(let grave of graves){
+  r(grave.x-4,grave.y-2,8,2,'#7e4235');r(grave.x-3,grave.y-4,5,2,'#9f9589')
+ }
+ for(let n of ladders){
+  if(n.shaft?.open)continue
+  r(n.x-2,n.y-2,1,3,'#c99865');r(n.x+2,n.y-2,1,3,'#987147');r(n.x-2,n.y-1,5,1,'#d8aa73')
+ }
+ for(let cave of caves){
+  if(Math.abs(cave.x-cx)>a/2+cave.rx||Math.abs(cave.y-cy)>b/2+64)continue
+  for(let {x,y,depth} of cave.crystals){
+   if(ore[y*W+x]!==3||hollow[y*W+x])continue
+   r(x,y-depth-1,1,depth+1,'#56b2cf')
+   r(x,y-depth-2,1,2,'#b5f4ff')
+  }
+ }
+ for(let c of caves)if(c.monster&&!c.bottom){
+  let y=c.bed[c.rx];r(c.x-4,y-3,8,3,'#6e5a78');r(c.x+1,y-4,3,2,'#937883');r(c.x+3,y-5,1,2,'#dfc7ac')
+ }
+ for(let b of beasts){
+  if(b.demon){
+   let flap=Math.round(2*Math.sin(animationTick()*.3+b.x))
+   for(let side of [-1,1]){
+    r(b.x+side*5-2,b.y-10+flap,5,5,'#821631')
+    r(b.x+side*7-1,b.y-12+flap,2,6,'#da3727')
+    r(b.x+side*3-1,b.y-13,2,5,'#ff9b35')
+    r(b.x+side*4-1,b.y-14,2,2,'#ffedac')
+   }
+   r(b.x-4,b.y-10,9,7,'#be291e')
+   r(b.x-3,b.y-7,7,7,'#50162b')
+   r(b.x-2,b.y-8,2,1,'#fff486');r(b.x+2,b.y-8,2,1,'#fff486')
+   r(b.x,b.y-5,1,3,'#ff6624')
+   if(b.swing>clock)r(b.x-7,b.y-6,15,1,'#ffb329')
+   continue
+  }
+  r(b.x-4,b.y-5,8,4,'#79648c');r(b.x-3,b.y-7,6,3,'#967589')
+  r(b.x-3,b.y-8,1,2,'#e7cbac');r(b.x+2,b.y-8,1,2,'#e7cbac')
+  r(b.x-2,b.y-6,1,1,'#ffda55');r(b.x+1,b.y-6,1,1,'#ffda55')
+ }
+ drawWagon(r)
+ for(let room of rooms)if(room.ready&&Math.abs(room.center.x-cx)<a/2+50){
+  furnishings(room)
+  for(let {from,to} of room.links.values())if(to.x===from.x&&to.y<from.y){
+   for(let side of [-3,3])r(from.x+side,to.y,1,from.y-to.y,'#926747')
+   for(let y=to.y+2;y<from.y;y+=3)r(from.x-2,y,5,1,'#c6965c')
+  }
+  for(let slot of room.slots)if(slot.royal){
+   drawRoyal(slot,room,r)
+   if(slot.opulent){
+    let x=slot.at.x,y=slot.at.y
+    let h=y-({Dormitory:13,Brewery:11,Workshop:5,Dining:5,Tavern:10,Storage:2,Farm:3,Armory:2,Pantry:14,Forge:7}[room.type]||5)
+    if(room.type==='Forge')x+=6
+    if(room.type==='Brewery')x-=4
+    r(x-2,h,5,1,'#43bacd');r(x,h-1,1,3,'#f580cf')
+    r(x,h,1,1,animationTick()%90<12?'#fff':'#fce9ff')
+   }
+  }
+ }
+ for(let n of tracks){
+  if(Math.abs(n.x-cx)>a/2+6||Math.abs(n.y-cy)>b/2+4)continue
+  for(let i=0;i<4;i++){
+   let y=Math.round(n.parent.y+(n.y-n.parent.y)*i/4)
+   r(n.parent.x+i*Math.sign(n.x-n.parent.x),y-1,1,1,i===0?'#ffbd61':'#b1cddd')
+   r(n.parent.x+i*Math.sign(n.x-n.parent.x),y,1,1,i===0?'#785237':'#485466')
+  }
+ }
+ for(let p of piles){let {x,y}=p.at;if(Math.abs(x-cx)>a/2+5)continue;r(x-3,y-2,3,2,shades[p.kind][1]);r(x-2,y-3,1,1,'#bcaba1')}
+ for(let heap of rubble)for(let k of heap.cells){
+  r(k%W,Math.floor(k/W),1,1,['#493e40','#776361','#5a4d50','#958077'][(k*13+Math.floor(k/W)*7)%4])
+ }
+ workers.forEach((w,i)=>{
+  if(transition&&transition.age<RAIN_END)return
+  if(!w.duty&&w.visit?.activity==='sleep'&&w.serving)return
+  let {x,y,dir:d}=w,step=transition||!w.grounded||w.path.length&&(animationTick()>>1)%2
+  if(w.duty?.body){x=w.duty.body.x;y=feet(w.duty.body);step=w.duty.body.z>0||(animationTick()>>2)%2}
+  if(w.rough){
+   let rise=Math.floor(animationTick()/24)%2
+   r(x-4,y-2,8,2,'#805638')
+   r(x-1,y-3-rise,5,2+rise,['#52848c','#ae5340','#668550','#806394'][i%4])
+   r(x-4,y-4,3,3,'#edac79');r(x-4,y-4,3,1,'#ffce63')
+   r(x-3,y-3,2,1,'#432c29')
+   if(carrying(w))r(x+4,y-3,4,3,w.cargo?(w.cargo==='Farm'?'#a5b654':'#be6633'):w.load?shades[w.load.kind][1]:'#b39472')
+   let h=7+Math.floor(animationTick()/12)%4
+   r(x-4,y-h,3,1,'#ffd377');r(x-3,y-h+1,1,1,'#ffd377');r(x-4,y-h+2,3,1,'#ffd377')
+   return
+  }
+  emote(r,w,i,x,y)
+  if(w.serving&&w.visit&&['meal','leisure'].includes(w.visit.activity)){
+   let second=!!w.visit.slot.base
+   x+=second?3:-3;d=second?-1:1
+  }
+  let social=w.serving&&w.visit?.activity==='leisure'&&!w.duty?leisurePose(w):-1
+  if(social===2){x+=Math.round(Math.sin(animationTick()*.19)*2);y-=Math.round(Math.abs(Math.sin(animationTick()*.17))*3);step=animationTick()%8<4}
+  function part(u,h,l,m,c){r(x+(d>0?u:-u-l),y-h,l,m,c)}
+  part(-3,2,2,step?1:2,'#815745');part(0,2,2,step?2:1,'#ac7952')
+  part(-3,5,5,3,['#52848c','#ae5340','#668550','#806394'][i%4])
+  part(-2,7,5,3,'#f4bd83');part(1,6,1,1,'#231b23')
+  part(0,5,3,2,i%2?'#be652f':'#dad0ae')
+  part(-3,8,5,2,'#c48b39');part(-3,7,6,1,'#ffce63')
+  if(w.hitUntil>clock)r(x-3,y-7,6,5,'#ea775c')
+  if(w.cart===clock){
+   // Sample the grade in world coordinates so reversing keeps the wheels on the rail.
+   let rail=u=>y-1+Math.round(u*w.cartSlope)
+   for(let u=-5;u<=5;u++){
+    let base=rail(u)
+    r(x+u,base-5,1,1,'#e3ad55')
+    if(Math.abs(u)>4)continue
+    r(x+u,base-4,1,3,'#394153')
+    r(x+u,base-4,1,2,u%3?'#687889':'#a3afbb')
+   }
+   for(let u of [-3,3]){
+    r(x+u-1,rail(u)-2,3,3,'#222332')
+    r(x+u,rail(u)-1,1,1,'#dac9a3')
+   }
+   if(w.load)r(x-3,y-10,6,2,shades[w.load.kind][1])
+  }else if(w.duty){
+   let u=w.duty
+   if(u.gear){
+    part(-3,8,6,2,u.magic?'#acfff4':'#b7d4df');part(-2,5,4,3,u.magic?'#20c3ae':'#7d9db0')
+    if(u.magic){part(-2,10,1,2,'#ffe486');part(2,10,1,2,'#ffe486');part(0,9,1,1,'#fff')}
+    part(2,5,3,4,'#be6937');part(3,4,1,2,'#ffe298')
+   }
+   if(u.swing>clock){
+    part(3,5,8,1,u.gear?'#f4fbff':'#cc985b');part(9,6,1,3,'#ffd584')
+   }else if(u.gear)part(4,9,1,5,'#d4edf7')
+   if(u.hit>clock)part(-3,7,6,4,'#ff7955')
+   if(u.phase==='guard'||u.phase==='pursuing')r(x-3,y-11,Math.min(7,Math.ceil(u.hp*.3)),1,'#92db81')
+  }else if(carrying(w)){
+   let h=13+(step?1:0)
+   for(let u of [-4,3])part(u,10,1,5,'#e3a771')
+   if(w.build?.trade){
+    wares(r,x,y-10,w.build.item,w.build.ship.elf)
+   }else if(w.build?.gild){
+    r(x-3,y-12,6,3,w.build.jewel?'#3289bd':'#d29122');r(x-2,y-13,4,2,w.build.jewel?'#96fafa':'#fff091')
+   }else if(w.build?.rail){
+    r(x-4,y-13,8,1,'#b4d1d9');r(x-4,y-10,8,1,'#b4d1d9')
+    for(let i of [-3,0,3])r(x+i,y-13,1,4,'#da9755')
+   }else if(w.smithing){
+    piece(w.smithing.phase==='kits'?'kits':'stone',x,y-9)
+    r(x-2,y-13,4,2,w.smithing.phase==='kits'?'#bfe8f4':'#f49448')
+   }else if(w.build)piece(w.build.stage==='stone'?'stone':w.build.item,x,y-9)
+   else if(w.cargo==='Farm'){
+    part(-3,h-1,6,4,'#a56234');part(-3,h,6,2,'#92b949')
+    part(-2,h+1,2,2,'#ffd05f');part(-3,h-2,6,1,'#f6bd63')
+   }else if(w.cargo==='Brewery'){
+    part(-3,h,6,5,'#b8602f')
+    for(let k of [0,3])part(-3,h-k,6,1,'#eebf7e')
+    part(-1,h-1,1,2,'#713d29')
+   }else{
+    part(-4,h-2,8,3,'#726e7c');part(-3,h,5,3,'#ada4a0')
+    part(-2,h,3,1,'#ece0c3')
+    if(w.load.kind!=='stone')part(-2,h-1,5,3,shades[w.load.kind][1])
+   }
+  }else if(w.smithing?.phase==='forging'||w.build&&['crafting','installing'].includes(w.build.stage)){
+   let hit=animationTick()%18<7
+   r(x+2,y-7,4,2,'#efad75')
+   r(x+4,y-(hit?8:12),1,6,'#c99151')
+   r(x+3,y-(hit?8:13),4,2,'#c8c9ce')
+   if(animationTick()%18<3){r(x+8,y-10,1,2,'#ffcb5d');r(x+6,y-12,1,1,'#fff1a2')}
+  }else if(w.serving&&w.visit?.activity==='meal'){
+   let visit=w.visit,elapsed=visit.duration*visit.course.length-w.wait
+   let c=visit.course[Math.min(visit.course.length-1,Math.floor(elapsed/visit.duration))]
+   if(c)showBite(r,x,y,d,c.item,c.origin,elapsed/visit.duration)
+  }else if(social>=0){
+   let lift=Math.floor(animationTick()/12)%2
+   if((w.visit.slot.base||w.visit.slot).instrument){
+    wares(r,x+2,y-1,'lute',false)
+    part(1,4+lift,3,1,'#f3bb80')
+    let h=y-9-(animationTick()>>2)%9
+    r(x+7,h,2,2,'#91ffde');r(x+8,h-3,1,4,'#91ffde');r(x+9,h-3,2,1,'#91ffde')
+   }
+   if(social===0&&w.visit.mug)showBite(r,x,y,d,'ale',w.visit.bottle,(clock-w.visit.began)/100)
+   else if(social===1){part(2,5,1,1,'#5b3541');r(x+4,y-11-lift,2,2,'#f4db78');r(x+5,y-14-lift,1,4,'#f4db78');r(x+6,y-14-lift,2,1,'#f4db78')}
+   else if(social===2){part(-5,6+lift,2,2,'#f3bb80');part(3,5+lift,2,2,'#f3bb80')}
+   else{part(3,4+lift,3,1,'#f3bb80');if(lift){r(x-3,y-13,7,3,'#eee5ce');r(x-1,y-10,2,1,'#eee5ce');r(x-1,y-12,3,1,'#625365')}}
+  }else if(w.serving&&w.visit.activity==='work'){
+   let phase=animationTick()%32/32
+   if(w.visit.r.type==='Farm'){
+    let angle=-1.3+2.05*(1-Math.cos(phase*Math.PI*2))/2
+    for(let i=0;i<=7;i++)part(2+Math.round(i*Math.cos(angle)),5-Math.round(i*Math.sin(angle)),1,2,'#cd8c45')
+    part(1+Math.round(7*Math.cos(angle)),6-Math.round(7*Math.sin(angle)),4,2,'#d2d6db')
+    if(phase>.4&&phase<.65)part(9,3+Math.floor((phase-.4)*12),2,1,'#b98750')
+   }else{
+    let h=7+Math.round(3*Math.sin(phase*Math.PI*2))
+    part(2,h,5,2,'#ecb17b');part(6,h+3,1,8,'#e5a450');part(5,h+3,3,1,'#ffe094')
+   }
+  }
+  else if(w.clearing>clock||(w.job||w.build?.road)&&!w.path.length){let h=animationTick()%12<6?8:4;part(3,h,1,4,'#c49357');part(2,h,3,1,'#d6e5ed')}
+ })
+ illuminate()
+ if(seeAbyss)lavaLight()
+ if(photo)return
+ if(transition)drawVolcano(r)
+ if(lastLedger<0||clock<lastLedger||clock-lastLedger>=10){ledger();lastLedger=clock}
+ $('stats').textContent=workers.length+' dwarves  ·  '+stock().toLocaleString()+' stone  ·  '+stock('copper').toLocaleString()+' copper / '+stock('gold').toLocaleString()+' gold / '+stock('gem')+' gems'
+ if(selected){
+  let marker=selected.watch?selected.at:selected.history?selected:selected.incoming!==undefined?selected.at:selected.type?selected.center||selected.nodes?.[0]||selected.entry:locationOf(selected)
+  let y=marker.y-(selected.type||selected.incoming!==undefined?23:12)
+  r(marker.x-2,y,5,1,'#ffde75');r(marker.x-1,y+1,3,1,'#ffde75');r(marker.x,y+2,1,1,'#ffde75')
+ }
+ $('status').textContent=transition?transition.label:seeAbyss&&!abyss&&!selected?'The abyss / Sealed beneath the mountain':abyss?'The abyss is open / Demon wave '+abyss.waves+' / '+workers.length+' survivors':!workers.length?'The mountain stirs':(selected?.panels?royalEffect(selected)+'Carvings '+selected.panels.filter(p=>p.stage==='installed').length+'/'+selected.panels.length+' / ':'')+inspect()||(paused?'Paused':!fronts.length&&!piles.length&&!orders.length&&stored===cut?'Tending colony':follow?'Following':'Excavating')+' · '+fronts.length+' dig sites · '+piles.length+' loads waiting'
+}
+// Keep the archive independent of colony resets. Load only the selected PNG.
+let photoKeys=[],temporary=new Map(),photoURL,currentPhoto,photoSerial=0
+function photoCount(){
+ $('photos').textContent='Breach photos ('+photoKeys.length+')'
+ $('photoNote').textContent=temporary.size?'Some photos are only available in this tab. Save them before closing.':'Saved in this browser when local storage is available. Click a photo for full size.'
+}
+const archive=new Promise(resolve=>{
+ try{
+  let req=indexedDB.open('MountainBreachPhotos',1)
+  req.onupgradeneeded=()=>req.result.createObjectStore('photos')
+  req.onerror=req.onblocked=()=>resolve(null)
+  req.onsuccess=()=>{
+   let db=req.result,keys=db.transaction('photos').objectStore('photos').getAllKeys()
+   keys.onsuccess=()=>{photoKeys=keys.result;photoCount();resolve(db)}
+   keys.onerror=()=>resolve(null)
+  }
+ }catch{resolve(null)}
+})
+async function keepPhoto(key,blob){
+ if(!blob){$('photos').textContent='Photo encoding failed';return}
+ let db=await archive
+ temporary.set(key,blob);photoKeys.push(key);photoKeys.sort();photoCount()
+ if(!db)return
+ try{
+  let tx=db.transaction('photos','readwrite')
+  tx.oncomplete=()=>{temporary.delete(key);photoCount()}
+  tx.objectStore('photos').put(blob,key)
+ }catch{photoCount()}
+}
+function captureFortress(){
+ let live={v,g,cx,cy,zoom,follow}
+ try{
+  let left=X-1320,right=summit+mountainRadius+120
+  for(let n of segments){left=Math.min(left,n.x-80);right=Math.max(right,n.x+80)}
+  left=Math.max(0,left);right=Math.min(W,right)
+  let canvas=document.createElement('canvas')
+  canvas.width=(right-left)*2;canvas.height=H*2
+  v=canvas;g=v.getContext('2d');zoom=2;cx=(left+right)/2;cy=H/2;follow=false
+  draw(true)
+  let key=Date.now()+'-'+String(photoSerial++).padStart(6,'0')+'|Cycle '+cycle+' / Day '+day+' / '+String(Math.floor(clock%DAY*24/DAY)).padStart(2,'0')+':'+String(Math.floor(clock%(DAY/24)*1440/DAY)).padStart(2,'0')+' / '+workers.length+' dwarves'
+  canvas.toBlob(blob=>keepPhoto(key,blob),'image/png')
+ }catch(error){console.warn(error);$('photos').textContent='Capture failed'}
+ finally{({v,g,cx,cy,zoom,follow}=live)}
+}
+async function showPhoto(key){
+ currentPhoto=key
+ let img=$('shot'),link=$('download')
+ $('older').disabled=!key||key===photoKeys[0]
+ $('newer').disabled=!key||key===photoKeys.at(-1)
+ $('caption').textContent=key?key.split('|')[1]:'Photos begin when the Abyss opens.'
+ img.hidden=link.hidden=true;img.style.display='none'
+ if(!key)return
+ try{
+  let blob=temporary.get(key)
+  if(!blob){
+   let db=await archive
+   blob=await new Promise((ok,fail)=>{
+    let req=db.transaction('photos').objectStore('photos').get(key)
+    req.onsuccess=()=>ok(req.result);req.onerror=fail
+   })
+  }
+  if(currentPhoto!==key)return
+  if(photoURL)URL.revokeObjectURL(photoURL)
+  photoURL=URL.createObjectURL(blob)
+  img.src=link.href=photoURL;link.download='fortress-'+key.split('|')[0]+'.png'
+  img.hidden=link.hidden=false;img.style.display='block'
+ }catch{$('caption').textContent='Photo unavailable in this browser.'}
+}
+$('photos').onclick=async()=>{await archive;photoCount();$('album').showModal();showPhoto(photoKeys.at(-1))}
+$('older').onclick=()=>showPhoto(photoKeys[photoKeys.indexOf(currentPhoto)-1])
+$('newer').onclick=()=>showPhoto(photoKeys[photoKeys.indexOf(currentPhoto)+1])
+$('shot').onclick=()=>$('shot').classList.toggle('full')
+$('closeAlbum').onclick=()=>$('album').close()
+$('album').onclose=()=>{currentPhoto=null;if(photoURL)URL.revokeObjectURL(photoURL);photoURL=null;$('shot').removeAttribute('src')}
+function resize(){v.width=v.clientWidth;v.height=v.clientHeight}
+window.onresize=resize
+$('pause').onclick=()=>{$('pause').textContent=(paused=!paused)?'Resume':'Pause'}
+$('rate').onclick=()=>{$('rate').textContent=(speed=speed===8?1:speed*2)+'×'}
+$('reset').onclick=()=>{if(!transition){paused=false;$('pause').textContent='Pause';advanceCycle()}};$('home').onclick=center
+window.onkeydown=e=>{if($('album').open)return;if(e.code==='Space'){e.preventDefault();$('pause').click()}if(e.code==='KeyF')follow=!follow}
+v.onpointerdown=e=>{press={x:e.offsetX,y:e.offsetY};follow=false;v.setPointerCapture(e.pointerId)}
+v.onpointermove=e=>{if(v.hasPointerCapture(e.pointerId)){cx-=e.movementX/zoom;cy-=e.movementY/zoom}}
+v.onwheel=e=>{e.preventDefault();follow=false;let z=Math.max(minZoom(),Math.min(10,zoom*(e.deltaY>0?.8:1.25)))
+ cx+=(e.offsetX-v.width/2)*(1/zoom-1/z);cy+=(e.offsetY-v.height/2)*(1/zoom-1/z);zoom=z}
+resize();init()
+if(!v.width || !v.height)throw Error('Canvas has no visible area')
+draw()
+const sample=g.getImageData(Math.floor(v.width/2),Math.floor(v.height/2),1,1)
+if(!sample.data[3])throw Error('First frame was transparent')
+diagnostic.hidden=true
+setTimeout(()=>{if(!paused && !clock && diagnostic.hidden)reportFailure('No animation ticks. Reload with the tab visible.')},4000)
+let last=performance.now(),debt=0
+function frame(now){
+ if(!paused)debt+=Math.min(150,now-last)*(transition?1:speed)*.05
+ last=now
+ // Keep the eruption cinematic at its original pace. Stop the batch on reset.
+ while(debt>=1){
+  const steps=transition||!workers.length?1:WORK_RATE
+  for(let i=0;i<steps;i++){
+   tick()
+   if(transition||!workers.length)break
+  }
+  debt--
+ }
+ draw();requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+</script>
+
